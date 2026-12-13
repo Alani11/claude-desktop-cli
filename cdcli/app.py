@@ -234,6 +234,7 @@ class DesktopApp(App):
         self.cmd_meta: dict[str, tuple[str, str]] = {}
         self.cfg = config.app_config()
         self._last_active = self._use_start = time.monotonic()
+        self._limit_day = ""
         self.view: str = self.cfg.get("transcript_view") if self.cfg.get("transcript_view") in VIEWS else "normal"
         self.unseen: set[str] = set(sources.load_store().get("unseen") or [])  # finished while you were elsewhere
         self.panel_hidden_by_width = False
@@ -347,7 +348,8 @@ class DesktopApp(App):
         day = time.strftime("%Y-%m-%d")
         used = config.add_usage_minute(day)
         lim = int(c.get("daily_limit_minutes") or 0)
-        if lim and used == lim:
+        if lim and used >= lim and self._limit_day != day:
+            self._limit_day = day
             self.notify(f"You've reached today's time limit ({lim // 60}h{lim % 60:02d}). You can keep going; "
                         "change it in Settings › Wellbeing.", title="Time limit", severity="warning", timeout=30)
 
@@ -450,6 +452,9 @@ class DesktopApp(App):
                 return
             async def run():
                 exe = shutil.which("claude")
+                if not exe:
+                    self.notify("claude CLI not found on PATH", severity="error")
+                    return
                 r = await asyncio.to_thread(subprocess.run, [exe, "auth", "logout"], capture_output=True, text=True,
                                             timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
                 ok = r.returncode == 0
@@ -701,6 +706,8 @@ class DesktopApp(App):
         remote = sources.remote_control_enabled()
         try:   # keep the skill list warm off the UI thread so "/" opens instantly
             catalog.scan(active.cwd if active else None)
+            if active and local_model.is_local(active.model):
+                local_model.models()             # refresh the local-model cache off the UI thread
         except Exception:
             pass
         self.call_from_thread(self._apply_local, sessions, err, active, tx, tx_path, tx_err, branch, remote, first)
@@ -1575,16 +1582,10 @@ class DesktopApp(App):
         s = self.active
         if not s:
             return
-        if key == "model" and local_model.is_local(value) != local_model.is_local(s.model):
+        if key == "model" and value != s.model and (local_model.is_local(value) or local_model.is_local(s.model)):
+            # to/from/between local models: a trimmed copy for the new model's context, new process + URL
             if not await self.handoff(s, value):
                 return
-        elif key == "model" and local_model.is_local(value) and value != s.model:
-            c = self.chat_for(s)             # another local server: the process must restart with its URL
-            if c and c.running:
-                self.notify("Wait for the current reply to finish, then switch.", severity="warning")
-                return
-            if c:
-                self._drop_chat(c)
         setattr(s, key, value)
         store = sources.load_store()
         if s.id in store["chats"]:
@@ -1837,7 +1838,7 @@ class DesktopApp(App):
             self.call_from_thread(self.notify, "No image or file on the clipboard", severity="warning")
 
     # ---- outside windows ---------------------------------------------------
-    def action_terminal(self, cmd: str | None = None) -> None:
+    def action_terminal(self, cmd: str | None = None, booted: bool = False) -> None:
         s = self.active
         cwd = s.cwd if s and os.path.isdir(s.cwd) else str(sources.HOME)
         args: list[str] = []
@@ -1846,15 +1847,15 @@ class DesktopApp(App):
         elif s and s.cli_session_id and sources.find_transcript(s.cli_session_id):
             args = ["--resume", s.cli_session_id]
         loc = s.model if s and local_model.is_local(s.model) and not cmd else None
-        if loc and not local_model.ready(loc):
-            async def boot():
+        if loc and not booted:
+            async def boot():               # start() returns at once when the server is already up
                 self.update_status(f"Starting {local_model.label(loc)}…")
                 err = await asyncio.to_thread(local_model.start, loc)
                 self.update_status()
                 if err:
                     self.notify(f"Local model: {err}", severity="error", timeout=12)
                 else:
-                    self.action_terminal(cmd)
+                    self.action_terminal(cmd, booted=True)
             self.run_worker(boot(), group="local-boot", exclusive=True)
             return
         if extras.open_console(args, cwd, title=f"{'Local' if loc else 'Claude'} {cmd or (s.title if s else '')}",

@@ -157,26 +157,27 @@ $id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.
 """
 
 
-def toast(title: str, body: str) -> bool:
-    """Desktop notification (Windows toast, macOS Notification Center, Linux notify-send)."""
+def toast(title: str, body: str, wait: bool = False) -> bool:
+    """Desktop notification (Windows toast, macOS Notification Center, Linux notify-send).
+    With wait, returns whether it was really shown (for the Test button)."""
+    if os.name == "nt":
+        ps = shutil.which("powershell") or shutil.which("pwsh")
+        cmd = [ps, "-NoProfile", "-NonInteractive", "-Command", _TOAST_PS] if ps else None
+    elif sys.platform == "darwin":
+        cmd = ["osascript", "-e", "on run argv", "-e",
+               "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run", title, body]
+    else:
+        cmd = ["notify-send", title, body] if shutil.which("notify-send") else None
+    if not cmd:
+        return False
+    kw = dict(env=dict(os.environ, CDCLI_T=title, CDCLI_B=body), stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
-        if os.name == "nt":
-            ps = shutil.which("powershell") or shutil.which("pwsh")
-            if not ps:
-                return False
-            subprocess.Popen([ps, "-NoProfile", "-NonInteractive", "-Command", _TOAST_PS],
-                             env=dict(os.environ, CDCLI_T=title, CDCLI_B=body), stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        elif sys.platform == "darwin":
-            subprocess.Popen(["osascript", "-e", "on run argv", "-e",
-                              "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
-                              title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        elif shutil.which("notify-send"):
-            subprocess.Popen(["notify-send", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            return False
+        if wait:
+            return subprocess.run(cmd, timeout=30, **kw).returncode == 0
+        subprocess.Popen(cmd, **kw)
         return True
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 

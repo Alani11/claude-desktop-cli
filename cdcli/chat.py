@@ -49,7 +49,10 @@ class ChatSession(ClaudeProc):
         if self.permission_mode:
             args += ["--permission-mode", PERM_FLAG.get(self.permission_mode, self.permission_mode)]
         if ClaudeProc.append_prompt and not self.local:
-            args += ["--append-system-prompt", ClaudeProc.append_prompt]
+            ap = ClaudeProc.append_prompt
+            if exe.lower().endswith((".cmd", ".bat")):   # npm shim: cmd.exe cuts at newlines and eats quotes
+                ap = " ".join(ap.split()).replace('"', "'")   # ponytail: % may still expand there; native install is fine
+            args += ["--append-system-prompt", ap]
         return args
 
     @property

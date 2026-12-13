@@ -409,6 +409,9 @@ class SettingsScreen(Screen):
             key = {"sel-theme": "theme", "sel-codetheme": "code_theme", "sel-break": "break_minutes",
                    "sel-limit": "daily_limit_minutes"}[sid]
             config.set_app(key, int(v) if sid in ("sel-break", "sel-limit") else v)
+            light_code = ("solarized-light", "gruvbox-light", "friendly", "vs")
+            if key == "theme" and (v == "light") != (config.app_config().get("code_theme") in light_code):
+                config.set_app("code_theme", "friendly" if v == "light" else "monokai")   # keep code readable
             getattr(self.app, "apply_app_config", lambda: None)()
             self.notify("Saved" + (" · press Restart to apply" if key in ("theme", "code_theme") else ""), timeout=3)
         elif sid == "sel-clisess":
@@ -504,17 +507,29 @@ class SettingsScreen(Screen):
         elif bid.startswith("import-"):
             name = config.editors()[int(bid[7:])]
             try:
-                rep = config.import_editor(name)
+                preview = config.import_editor(name, apply=False)
             except Exception as e:
-                rep = [f"✗ Could not read {name} settings: {e}"]
-            from .widgets import TextScreen
-            app.push_screen(TextScreen(f"Imported from {name}", Text("\n".join(rep + [
-                "", "Theme and code colours apply after Restart."]), style=FG)))
-            self._reload()
+                self.notify(f"Could not read {name} settings: {e}", severity="error", timeout=8)
+                return
+            from .widgets import PickerScreen
+
+            def go(v):
+                if v != "apply":
+                    return
+                rep = config.import_editor(name)
+                self.notify("\n".join(rep) + "\nTheme and code colours apply after Restart.", timeout=10)
+                self._reload()
+            app.push_screen(PickerScreen(f"Import from {name}?", [
+                ("apply", "Import", "\n    ".join(preview)), ("cancel", "Cancel", "")], "apply"), go)
         elif bid == "notify-test":
             from . import extras
-            ok = extras.toast("Claude", "Notifications are working.")
-            self.notify("Sent a test notification." if ok else "No notifier found on this system.", timeout=4)
+
+            async def test():
+                ok = await asyncio.to_thread(extras.toast, "Claude", "Notifications are working.", True)
+                self.notify("Test notification sent: check your notification area." if ok else
+                            "Couldn't show a notification (no notifier, or notifications are off for it).",
+                            severity="information" if ok else "error", timeout=6)
+            self.run_worker(test(), group="toast")
         elif bid == "acct-refresh":
             self._load_account()
         elif bid == "acct-logout":

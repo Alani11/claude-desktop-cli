@@ -163,12 +163,22 @@ The server must speak Anthropic's `POST /v1/messages`. Claude Code then runs aga
 (`--bare`, no MCP), so even 32k-context models work. The chat moves as a cleaned **copy**, trimmed to fit the
 model's context. Switching back with `/claude` resumes the full original plus what was said locally.
 
+<img src="docs/local-models.png" alt="/local model picker">
+
 ## Accounts
 
 Settings → Account shows `claude auth status` (email, organisation, plan, login method, never a token).
 *Log in…* runs `claude auth login` in a new window. *Switch…* picks a profile. Each extra profile is its own
 Claude config folder, so it has its own login, settings and chat history. The dashboard restarts into it. If you set
 `CLAUDE_CONFIG_DIR` yourself, that wins and profiles are off.
+
+## Tested / not yet tested
+
+Tested on Windows 11: colibri chats through `/local`, account status, logout (on a throwaway profile), switching
+profiles, Windows toasts, break reminders, themes, Windows Terminal font writes (on a copy), and import from VS Code,
+Cursor and Windsurf. **Not tested yet:** LM Studio with a chat model loaded, Ollama, custom endpoints, the real
+browser sign-in and SSO, macOS/Linux notifications, and profiles on macOS (logins live in the Keychain there).
+Ollama's context size is assumed to be 32k. Raise `OLLAMA_CONTEXT_LENGTH` if your setup uses less.
 
 ## Roadmap
 

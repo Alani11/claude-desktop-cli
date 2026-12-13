@@ -41,7 +41,8 @@ TOOL_RESULT_CHARS = 4000
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 KEEP_TYPES = ("user", "assistant")
 APP_DIR = Path(os.environ.get("CDCLI_HOME") or HOME / ".claude-desktop-cli")
-LINKS = APP_DIR / "handoffs.json"          # local copy id -> {origin, base}
+LINKS = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "cdcli-handoffs.json" if os.environ.get("CDCLI_PROFILE_SET")
+         else APP_DIR / "handoffs.json")  # local copy id -> {origin, base}
 LABEL = "Local model"                      # generic label (picker shows the real model name)
 DESC = "Runs on this PC: private, offline"
 
@@ -191,9 +192,11 @@ def installed() -> bool:
 def get(value: str | None) -> Model | None:
     if not is_local(value):
         return None
-    ms = models()
+    ms = models() if os.environ.get("CDCLI_DEMO") else _cache[1]   # never scan here: UI thread
     if value == VALUE:                                  # legacy "local:qwen4"
-        return next((m for m in ms if m.backend == "colibri"), None)
+        return next((m for m in ms if m.backend == "colibri"), None) or \
+            Model(VALUE, "colibri", "qwen4-35b-a3b-colibri", "qwen4-35b-a3b-colibri · colibri",
+                  "http://127.0.0.1:8000", 65536, "colibri")
     hit = next((m for m in ms if m.value == value), None)
     if hit:
         return hit
@@ -203,7 +206,8 @@ def get(value: str | None) -> Model | None:
         base = {"colibri": "http://127.0.0.1:8000", "ollama": "http://127.0.0.1:11434",
                 "lmstudio": "http://127.0.0.1:1234"}.get(backend)
         if base:
-            return Model(value, backend, mid, f"{mid} · {backend}", base)
+            return Model(value, backend, mid, f"{mid} · {backend}", base, 65536 if backend == "colibri" else 32768,
+                         backend)
     return None
 
 
@@ -328,8 +332,10 @@ def _chain(rows: list[dict]) -> list[dict]:
     msgs = [r for r in rows if r.get("type") in KEEP_TYPES and not r.get("isSidechain")]
     if not msgs:
         return []
+    if not msgs[-1].get("uuid"):           # hand-written / old transcripts: plain order
+        return msgs
     out, cur, seen = [], msgs[-1], set()
-    while cur and cur["uuid"] not in seen:
+    while cur and cur.get("uuid") not in seen:
         seen.add(cur["uuid"])
         out.append(cur)
         p = cur.get("parentUuid")          # stops at a /compact boundary, as Claude Code does

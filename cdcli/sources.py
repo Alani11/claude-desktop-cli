@@ -31,11 +31,12 @@ def _read_json(p: Path):
 
 
 DEMO = bool(os.environ.get("CDCLI_DEMO"))
+PROFILE = bool(os.environ.get("CDCLI_PROFILE_SET"))   # an extra account profile (Settings › Account)
 
 
 def desktop_data_dirs() -> list[Path]:
     """Candidate Claude desktop app data roots (MSIX build first, then classic)."""
-    if DEMO:
+    if DEMO or PROFILE:                 # the desktop app belongs to the default account
         return []
     out: list[Path] = []
     out += [Path(p) for p in glob.glob(str(LOCAL / "Claude-Data" / "claude_*"))]
@@ -243,7 +244,8 @@ def _desktop_sessions(ident: Identity) -> tuple[list[Session], str | None]:
 # ---------------------------------------------------------------------------
 # Chats started from this terminal app, plus per-session setting overrides.
 # Kept in our own file: the desktop app's session store is never written.
-STORE = Path(os.environ.get("CDCLI_HOME") or HOME / ".claude-desktop-cli") / "chats.json"
+STORE = (CLAUDE_DIR / "cdcli-chats.json" if PROFILE else      # each profile keeps its own chat list
+         Path(os.environ.get("CDCLI_HOME") or HOME / ".claude-desktop-cli") / "chats.json")
 
 
 def load_store() -> dict:

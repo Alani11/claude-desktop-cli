@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import re
 import time
 from datetime import datetime
@@ -72,6 +73,7 @@ def themed_css(css: str, table: dict[str, str]) -> str:
     return re.sub(r"#[0-9a-fA-F]{6}", lambda m: table.get(m.group(0).lower(), m.group(0)), css) if table else css
 
 
+@functools.lru_cache(maxsize=256)       # code blocks re-render on every stream delta
 def highlight(code: str, lang: str) -> Text:
     """Syntax colours for a code block (Settings › Appearance › Code theme)."""
     from rich.syntax import Syntax
