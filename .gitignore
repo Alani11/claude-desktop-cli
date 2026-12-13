@@ -8,3 +8,4 @@ dist/
 *.cdcli-backup
 *.cdcli-tmp
 .playwright-mcp/
+brag-output*/

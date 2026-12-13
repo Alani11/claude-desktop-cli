@@ -4,7 +4,9 @@
 
 A terminal dashboard for Claude Code: the desktop app's Code tab, rebuilt for the terminal, with local AI models built in.
 
-![main view](docs/main.png)
+<a href="docs/brag.mp4"><img src="docs/brag.webp" alt="claude-desktop-cli in 20 seconds: the dashboard, / skills anywhere, /local models, settings" width="100%"></a>
+
+[▶ Watch with sound](docs/brag.mp4) · [vertical version](docs/brag-vertical.mp4)
 
 `pipx install git+https://github.com/Alani11/claude-desktop-cli` · `claude-desktop-cli --demo`
 
