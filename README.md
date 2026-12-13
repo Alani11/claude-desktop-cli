@@ -143,9 +143,9 @@ On macOS, Claude Code keeps its login in the Keychain rather than `~/.claude/.cr
 
 ## Roadmap
 
-Desktop-app settings not built yet: *Code theme & font*, *Import from another editor*, *Notifications*,
-*Wellbeing* and *Your Claude*. Status labels are kept in memory, so they reset when you restart.
-Ideas and PRs welcome.
+Not built: *Code theme & font* and *Import from another editor* (your terminal owns font and colours; the CLI's
+theme is under Settings → Appearance → `/theme`), *Wellbeing* and *Your Claude*. Notifications are the terminal bell
+(Settings → Appearance). Ideas and PRs welcome.
 
 ## FAQ
 
@@ -174,6 +174,7 @@ cdcli/usage.py            plan limits
 ```
 
 `python -m cdcli --demo` is the quickest way to try a change without touching your real setup.
+`python tests/test_core.py` runs the checks (CI runs them on Windows, macOS and Linux).
 
 ## License
 

@@ -232,7 +232,7 @@ class DesktopApp(App):
         self.cmd_meta: dict[str, tuple[str, str]] = {}
         self.cfg = config.app_config()
         self.view: str = self.cfg.get("transcript_view") if self.cfg.get("transcript_view") in VIEWS else "normal"
-        self.unseen: set[str] = set()          # chats that finished while you were elsewhere
+        self.unseen: set[str] = set(sources.load_store().get("unseen") or [])  # finished while you were elsewhere
         self.panel_hidden_by_width = False
         if sources.DEMO:          # sample context + connectors so the tour shows every panel
             self.ctx_at = time.time()
@@ -823,6 +823,7 @@ class DesktopApp(App):
                 chat.known_size = self._tx_size(chat.cli_session_id)
                 if not is_active:
                     self.unseen.add(chat.sid)
+                    self._save_unseen()
                     title = next((s.title for s in self.sessions if s.id == chat.sid), "a chat")
                     self.notify(f"“{title}” finished", timeout=5)
                     if self.cfg.get("notify_bell"):
@@ -1304,7 +1305,9 @@ class DesktopApp(App):
         if self.active and s.id == self.active.id:
             return
         self._selected_id = s.id
-        self.unseen.discard(s.id)
+        if s.id in self.unseen:
+            self.unseen.discard(s.id)
+            self._save_unseen()
         self.active = s
         if not sources.DEMO:
             self.ctx, self.mcp = None, None
@@ -1316,6 +1319,11 @@ class DesktopApp(App):
         self.repaint()
         self.refresh_local(force_tx=True)
         self._touch_focus(s)
+
+    def _save_unseen(self) -> None:
+        store = sources.load_store()
+        store["unseen"] = sorted(self.unseen)
+        sources.save_store(store)
 
     def _touch_focus(self, s: sources.Session) -> None:
         if s.local:
