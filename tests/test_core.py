@@ -59,6 +59,33 @@ def test_skill_scan_finds_user_and_plugin_skills():
     assert hit["description"] == "multi line desc" and hit["kind"] == "skill"
 
 
+def test_quiet_hours_wrap_midnight():
+    assert config.quiet_now("22-07", 23) and config.quiet_now("22-07", 3)
+    assert not config.quiet_now("22-07", 12) and not config.quiet_now("", 3) and config.quiet_now("13-14", 13)
+
+
+def test_jsonc_keeps_urls_and_drops_comments():
+    p = config.APP_DIR / "c.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{// note\n "u": "http://a//b", /* x */ "l": [1, 2,],}', encoding="utf-8")
+    assert config.read_jsonc(p) == {"u": "http://a//b", "l": [1, 2]}
+
+
+def test_your_claude_goes_into_prompt():
+    config.set_app("you_name", "Ada")
+    config.set_app("branch_prefix", "")
+    assert config.branch_prompt() == "The user would like to be called Ada."
+
+
+def test_lmstudio_lists_only_chat_models():
+    from cdcli import local_model
+    ms = local_model.lmstudio_models([{"type": "embedding", "modelKey": "nomic"},
+                                      {"type": "llm", "modelKey": "qwen3-8b", "displayName": "Qwen3 8B",
+                                       "maxContextLength": 40960}], 1337, {"qwen3-8b"})
+    assert [m.value for m in ms] == ["local:lmstudio:qwen3-8b"]
+    assert ms[0].base_url == "http://127.0.0.1:1337" and ms[0].ctx == 40960 and ms[0].running
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

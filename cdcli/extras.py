@@ -23,8 +23,9 @@ IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
 MAX_IMAGE = 5 * 1024 * 1024
 MAX_PDF = 30 * 1024 * 1024
 MAX_TEXT = 256 * 1024
-ADD = "#5fb87a"
-DEL = "#e5675f"
+from .fmt import TABLE as _T
+ADD = _T.get("#5fb87a", "#5fb87a")
+DEL = _T.get("#e5675f", "#e5675f")
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -115,18 +116,19 @@ def clipboard_text() -> str | None:
 
 
 # ------------------------------------------------------------ outside world
-def open_console(args: list[str], cwd: str, title: str = "Claude", local: bool = False) -> subprocess.Popen | None:
+def open_console(args: list[str], cwd: str, title: str = "Claude", local: str | None = None,
+                 env: dict | None = None) -> subprocess.Popen | None:
     """Run the interactive claude CLI in its own console window (on the local model when `local`)."""
     exe = shutil.which("claude")
     if not exe:
         return None
-    env = dict(os.environ)
+    env = dict(env or os.environ)
     for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         env.pop(k, None)
-    if local:
+    if local:                        # a local model value, e.g. "local:ollama:qwen3:8b"
         from . import local_model
-        env = local_model.env(env)
-        args = [*args, *local_model.CLI_ARGS]
+        env = local_model.env(env, local)
+        args = [*args, *local_model.cli_args(local)]
     if os.name == "nt":
         wt = shutil.which("wt")
         if wt:
@@ -142,6 +144,40 @@ def open_console(args: list[str], cwd: str, title: str = "Claude", local: bool =
         if shutil.which(term[0]):
             return subprocess.Popen([*term, "sh", "-c", line], cwd=cwd, env=env)
     return None
+
+
+_TOAST_PS = r"""
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$x = $t.GetElementsByTagName('text')
+$x.Item(0).AppendChild($t.CreateTextNode($env:CDCLI_T)) > $null
+$x.Item(1).AppendChild($t.CreateTextNode($env:CDCLI_B)) > $null
+$id = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id).Show([Windows.UI.Notifications.ToastNotification]::new($t))
+"""
+
+
+def toast(title: str, body: str) -> bool:
+    """Desktop notification (Windows toast, macOS Notification Center, Linux notify-send)."""
+    try:
+        if os.name == "nt":
+            ps = shutil.which("powershell") or shutil.which("pwsh")
+            if not ps:
+                return False
+            subprocess.Popen([ps, "-NoProfile", "-NonInteractive", "-Command", _TOAST_PS],
+                             env=dict(os.environ, CDCLI_T=title, CDCLI_B=body), stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        elif sys.platform == "darwin":
+            subprocess.Popen(["osascript", "-e", "on run argv", "-e",
+                              "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run",
+                              title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif shutil.which("notify-send"):
+            subprocess.Popen(["notify-send", title, body], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            return False
+        return True
+    except OSError:
+        return False
 
 
 def open_target(target: str) -> None:

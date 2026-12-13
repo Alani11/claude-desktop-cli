@@ -200,6 +200,9 @@ SettingsScreen { background: #1f1f1e; }
 .setsel { width: 34; }
 .setinput { width: 34; background: #262624; border: tall #33322f; }
 .setinput:focus { border: tall #d97757; }
+.setinput.wide { width: 50; }
+.setinput.tiny { width: 8; }
+.btnrow .setsel { margin-right: 1; }
 .segs { width: auto; height: auto; background: #262624; }
 .seg { min-width: 10; height: 3; background: #262624; color: #cfcdc6; border: none; }
 .seg.-on { background: #3a3936; color: #e8e6df; text-style: bold; }

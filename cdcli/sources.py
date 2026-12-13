@@ -16,7 +16,7 @@ from pathlib import Path
 
 HOME = Path.home()
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
-CLAUDE_JSON = HOME / ".claude.json"
+CLAUDE_JSON = CLAUDE_DIR / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"
 CREDS = CLAUDE_DIR / ".credentials.json"
 LOCAL = Path(os.environ.get("LOCALAPPDATA", HOME / "AppData" / "Local"))
 ROAMING = Path(os.environ.get("APPDATA", HOME / "AppData" / "Roaming"))

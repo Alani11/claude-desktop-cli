@@ -41,7 +41,7 @@ class ChatSession(ClaudeProc):
                 "--verbose", "--include-partial-messages", "--permission-prompt-tool", "stdio"]
         args += ["--resume", self.cli_session_id] if self.resume else ["--session-id", self.cli_session_id]
         if self.local:
-            args += local_model.CLI_ARGS
+            args += local_model.cli_args(self.model)
         elif self.model and self.model != "default":
             args += ["--model", self.model]
         if self.effort and not self.local:
@@ -57,7 +57,7 @@ class ChatSession(ClaudeProc):
         return local_model.is_local(self.model)
 
     def child_env(self, env: dict) -> dict:
-        return local_model.env(env) if self.local else env
+        return local_model.env(env, self.model) if self.local else env
 
     def launch_extra(self) -> list[str]:
         return [] if self.local else list(ClaudeProc.extra_args)   # no desktop MCP config on the local model

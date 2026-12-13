@@ -29,8 +29,42 @@ def main() -> None:
     if not shutil.which("claude") and not args.demo:
         print("Note: the `claude` CLI was not found on PATH. Install Claude Code to chat "
               "(https://code.claude.com/docs). Browsing still works; try --demo for a tour.", file=sys.stderr)
+    if not args.demo and not os.environ.get("CLAUDE_CONFIG_DIR"):
+        _use_profile()
+    from . import fmt
+    try:
+        import json
+        home = Path(os.environ.get("CDCLI_HOME") or Path.home() / ".claude-desktop-cli")
+        cfg = json.loads((home / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        cfg = {}
+    table = fmt.apply_theme(cfg.get("theme") or "dark", cfg.get("code_theme"))
     from .app import DesktopApp
-    DesktopApp(use_probe=not args.no_probe).run()
+    if table:
+        DesktopApp.CSS = fmt.themed_css((Path(__file__).parent / "app.tcss").read_text(encoding="utf-8"), table)
+        DesktopApp.CSS_PATH = None
+    app = DesktopApp(use_probe=not args.no_probe)
+    if cfg.get("theme") == "light":
+        app.theme = "textual-light"      # Textual's own widgets (selects, switches) follow
+    if app.run() == "restart":    # switched account profile
+        import subprocess
+        env = dict(os.environ)
+        if env.pop("CDCLI_PROFILE_SET", None):          # we set it: let the new run pick the new profile
+            env.pop("CLAUDE_CONFIG_DIR", None)
+        return subprocess.call([sys.executable, "-m", "cdcli", *sys.argv[1:]], env=env)
+
+
+def _use_profile() -> None:
+    """Run as the account profile picked in Settings › Account (its own CLAUDE_CONFIG_DIR)."""
+    import json
+    home = Path(os.environ.get("CDCLI_HOME") or Path.home() / ".claude-desktop-cli")
+    try:
+        name = json.loads((home / "config.json").read_text(encoding="utf-8")).get("profile") or "default"
+    except Exception:
+        return
+    d = home / "profiles" / name
+    if name != "default" and d.is_dir():
+        os.environ.update(CLAUDE_CONFIG_DIR=str(d), CDCLI_PROFILE_SET="1")
 
 
 if __name__ == "__main__":

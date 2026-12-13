@@ -36,7 +36,11 @@ over SSH, on a second monitor, or in a tiling window manager.
 | **Connectors** | Every MCP server and claude.ai connector, with reconnect, sign-in and on/off. Desktop-only MCP servers and extensions also load in terminal chats. |
 | **Changes & preview** | `git diff` of the workspace, files edited in this chat, and local URLs Claude started. Click to open. |
 | **Transcript views** | Normal · Focus (hides tools) · Thinking (shows reasoning) · Verbose (expands every tool call). `Ctrl+Y` cycles them. |
-| **Account menu** | Settings, usage, billing, upgrade, API keys and log in/out, like the desktop app. |
+| **Accounts** | See who you're signed in as (email, org, plan), log in (claude.ai, Console or SSO), log out, and keep several accounts as profiles you switch between. |
+| **Local models** | `/local` lists the models on your PC (colibri, LM Studio, Ollama, or any Anthropic-compatible URL) and moves the chat onto one. `/claude` brings it back. The original chat is never changed. |
+| **Your Claude** | Tell Claude your name, your work, how you like answers, plus custom instructions for dashboard chats. |
+| **Themes** | Dark, light and high-contrast palettes, syntax-coloured code blocks (11 code themes), the Windows Terminal font, and import from VS Code, Cursor or Windsurf. |
+| **Notifications & wellbeing** | Desktop notifications when a background chat finishes or needs you. Break reminders, a daily time limit and quiet hours. |
 | **Remote Control** | One toggle makes the chat reachable from claude.ai and the mobile app. |
 | **Responsive** | Panels fold away on narrow terminals. Mouse and keyboard both work. |
 
@@ -94,7 +98,7 @@ with true colour (Windows Terminal, iTerm2, WezTerm, Kitty, Ghostty) looks best.
 | `Ctrl+T` | open chat in the real CLI | `F1` | all shortcuts |
 | `y` `a` `n` | allow · always · deny | `Ctrl+Q` | quit |
 
-Commands handled in the dashboard: `/settings /instructions /view /new /model /effort /permissions /attach /diff /skills /usage /context /mcp /remote-control /help`.
+Commands handled in the dashboard: `/settings /account /local [name] /claude /instructions /view /new /model /effort /permissions /attach /diff /skills /usage /context /mcp /remote-control /help`.
 Full-screen CLI commands (`/login /doctor /hooks /agents /plugin /memory …`) open the real `claude` in a new window.
 Anything else, including your skills, is sent to Claude.
 
@@ -110,7 +114,10 @@ Anything else, including your skills, is sent to Claude.
 | Default permission mode | `permissions.defaultMode` |
 | Response language | `language` |
 | Project instructions / settings | `<folder>/CLAUDE.md`, `<folder>/.claude/settings.json` |
-| Branch prefix, status labels, transcript view, panels, bell | the dashboard's own `~/.claude-desktop-cli/config.json` (the desktop app keeps these in a private store) |
+| Branch prefix, status labels, transcript view, panels, notifications, wellbeing, theme, Your Claude, local servers | the dashboard's own `~/.claude-desktop-cli/config.json` (the desktop app keeps these in a private store) |
+| Custom instructions (Your Claude) | `~/.claude-desktop-cli/system-prompt.md`, added to dashboard chats with `--append-system-prompt` |
+| Terminal font | Windows Terminal `settings.json` → `profiles.defaults.font` (backup kept; files with comments are left alone) |
+| Account profiles | `~/.claude-desktop-cli/profiles/<name>/`, used as that account's `CLAUDE_CONFIG_DIR` |
 
 `settings.json` is the one the terminal `claude` uses too (`~/.claude`, or `CLAUDE_CONFIG_DIR`).
 Every write is a read-modify-write: your hooks, plugins and other keys are kept. Before each write
@@ -141,11 +148,32 @@ Without the desktop app, the sidebar lists your `claude` CLI chats from `~/.clau
 On macOS, Claude Code keeps its login in the Keychain rather than `~/.claude/.credentials.json`, so the
 **Plan usage** panel may show "unavailable" there. Chat, settings and context are unaffected.
 
+## Local models
+
+`/local` (or Settings → Local models) finds:
+
+| Runtime | How it's found |
+|---|---|
+| colibri | `~/colibri`, server on `:8000` |
+| LM Studio 0.4+ | the `lms` CLI: chat models from `lms ls`, port from `lms server status`. The model loads on first use |
+| Ollama 0.14+ | `:11434` (`/api/tags`), started with `ollama serve` if needed |
+| Anything else | Settings → Local models → *Add…*: `name http://host:port model-id [context]` (llama.cpp, vLLM, LiteLLM…) |
+
+The server must speak Anthropic's `POST /v1/messages`. Claude Code then runs against it with a minimal prompt
+(`--bare`, no MCP), so even 32k-context models work. The chat moves as a cleaned **copy**, trimmed to fit the
+model's context. Switching back with `/claude` resumes the full original plus what was said locally.
+
+## Accounts
+
+Settings → Account shows `claude auth status` (email, organisation, plan, login method, never a token).
+*Log in…* runs `claude auth login` in a new window. *Switch…* picks a profile. Each extra profile is its own
+Claude config folder, so it has its own login, settings and chat history. The dashboard restarts into it. If you set
+`CLAUDE_CONFIG_DIR` yourself, that wins and profiles are off.
+
 ## Roadmap
 
-Not built: *Code theme & font* and *Import from another editor* (your terminal owns font and colours; the CLI's
-theme is under Settings → Appearance → `/theme`), *Wellbeing* and *Your Claude*. Notifications are the terminal bell
-(Settings → Appearance). Ideas and PRs welcome.
+Ideas and PRs welcome. Things that live only on Anthropic's servers (your claude.ai profile, reflections) are
+linked from Settings rather than copied.
 
 ## FAQ
 

@@ -162,6 +162,29 @@ class PickerScreen(ModalScreen):
         self.dismiss(ev.option.id)
 
 
+class PromptScreen(ModalScreen):
+    """Ask for one line of text. Dismisses with the text or None."""
+
+    BINDINGS = [("escape", "dismiss(None)", "Close")]
+
+    def __init__(self, title: str, placeholder: str = "", value: str = ""):
+        super().__init__()
+        self.title_text, self.placeholder, self.value = title, placeholder, value
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(Text(self.title_text, style=f"bold {FG}"), classes="dlg-title")
+            yield Input(self.value, placeholder=self.placeholder, id="prompt-in")
+            yield Static(Text("Enter OK · Esc cancel", style=FAINT), classes="dlg-hint")
+
+    def on_mount(self) -> None:
+        self.query_one(Input).focus()
+
+    @on(Input.Submitted)
+    def done(self, ev: Input.Submitted) -> None:
+        self.dismiss(ev.value.strip() or None)
+
+
 class NewChatScreen(ModalScreen):
     """Pick a working folder for a new chat. Dismisses with the folder path or None."""
 

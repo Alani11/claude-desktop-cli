@@ -27,6 +27,10 @@ OUTPUT_STYLES = CLAUDE_DIR / "output-styles"
 AGENTS_DIR = CLAUDE_DIR / "agents"
 APP_DIR = Path(os.environ.get("CDCLI_HOME") or HOME / ".claude-desktop-cli")
 APP_CONFIG = APP_DIR / "config.json"
+SYSTEM_PROMPT = APP_DIR / "system-prompt.md"     # Your Claude › custom instructions for dashboard chats
+PROFILES_DIR = APP_DIR / "profiles"               # one CLAUDE_CONFIG_DIR per extra account
+# Claude Code keeps .claude.json in the config dir when CLAUDE_CONFIG_DIR is set, else in HOME
+CLAUDE_JSON = CLAUDE_DIR / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else HOME / ".claude.json"
 
 BUILTIN_STYLES = [("Default", "Claude Code's normal behaviour"),
                   ("Proactive", "Takes initiative and suggests next steps"),
@@ -42,6 +46,18 @@ APP_DEFAULTS = {
     "show_right_panel": True,
     "show_cli_sessions": "auto",      # auto (only when no desktop app) | on | off
     "confirm_quit": False,
+    "profile": "default",             # account profile (see profiles())
+    # Your Claude: added to every dashboard chat's system prompt
+    "you_name": "", "you_work": "", "you_prefs": "",   # + SYSTEM_PROMPT file
+    # notifications
+    "notify_desktop": True,           # desktop toast when a background chat finishes / needs you
+    # wellbeing (0 / "" = off)
+    "break_minutes": 0,               # remind to take a break after this long of continuous use
+    "daily_limit_minutes": 0,         # nudge once today's dashboard time passes this
+    "quiet_hours": "",                # e.g. "22-07": no toasts or bells, and a gentle note
+    # appearance
+    "theme": "dark",                  # see fmt.THEMES
+    "code_theme": "monokai",          # pygments style for code blocks and the file editor
 }
 
 
@@ -172,12 +188,97 @@ def set_app(key: str, value) -> None:
 
 
 def branch_prompt() -> str | None:
-    """System-prompt line that makes Claude use the branch prefix (the desktop app's setting)."""
-    p = (app_config().get("branch_prefix") or "").strip().strip("/")
-    if not p:
-        return None
-    return (f"When you create a new git branch, name it with the prefix '{p}/' "
-            f"(for example {p}/fix-login), unless the user asks for a specific name.")
+    """What dashboard chats add to Claude's system prompt: branch prefix + Your Claude."""
+    c = app_config()
+    out = []
+    p = (c.get("branch_prefix") or "").strip().strip("/")
+    if p:
+        out.append(f"When you create a new git branch, name it with the prefix '{p}/' "
+                   f"(for example {p}/fix-login), unless the user asks for a specific name.")
+    if (c.get("you_name") or "").strip():
+        out.append(f"The user would like to be called {c['you_name'].strip()}.")
+    if (c.get("you_work") or "").strip():
+        out.append(f"The user's work: {c['you_work'].strip()}.")
+    if (c.get("you_prefs") or "").strip():
+        out.append("The user's preferences for your responses:\n" + c["you_prefs"].strip())
+    try:
+        extra = SYSTEM_PROMPT.read_text(encoding="utf-8").strip()
+    except OSError:
+        extra = ""
+    if extra:
+        out.append(extra)
+    return "\n\n".join(out) or None
+
+
+def quiet_now(spec: str | None = None, hour: int | None = None) -> bool:
+    """True inside quiet hours like "22-07" (wraps midnight) or "13-14"."""
+    import time
+    m = re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", spec if spec is not None else app_config().get("quiet_hours") or "")
+    if not m:
+        return False
+    a, b = int(m.group(1)) % 24, int(m.group(2)) % 24
+    h = time.localtime().tm_hour if hour is None else hour
+    return a <= h < b if a < b else (h >= a or h < b) if a != b else False
+
+
+def usage_today() -> int:
+    import time
+    try:
+        return int(json.loads((APP_DIR / "wellbeing.json").read_text(encoding="utf-8")).get(time.strftime("%Y-%m-%d"), 0))
+    except Exception:
+        return 0
+
+
+def add_usage_minute(day: str) -> int:
+    """Count one active minute today (Wellbeing time limit). Returns today's total."""
+    p = APP_DIR / "wellbeing.json"
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        data = {}
+    data = {day: int(data.get(day, 0)) + 1}          # only today is kept
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data), encoding="utf-8")
+    return data[day]
+
+
+# ------------------------------------------------------------------- accounts
+def auth_status(config_dir: str | Path | None = None) -> dict:
+    """`claude auth status --json` for a profile: email, org, plan, method. Never a token."""
+    if os.environ.get("CDCLI_DEMO"):
+        return {"loggedIn": True, "authMethod": "claude.ai", "email": "ada@example.com",
+                "orgName": "Analytical Engines", "subscriptionType": "max"}
+    import shutil as _sh
+    import subprocess
+    exe = _sh.which("claude")
+    if not exe:
+        return {"loggedIn": False, "error": "claude CLI not found"}
+    env = dict(os.environ)
+    if config_dir:
+        env["CLAUDE_CONFIG_DIR"] = str(config_dir)
+    try:
+        r = subprocess.run([exe, "auth", "status", "--json"], capture_output=True, text=True, timeout=30, env=env,
+                           encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return json.loads(r.stdout or "{}")
+    except Exception as e:
+        return {"loggedIn": False, "error": str(e)}
+
+
+def profiles() -> dict[str, str]:
+    """Account profiles: "default" (~/.claude) plus one config dir per extra account."""
+    out = {"default": str(HOME / ".claude")}
+    if PROFILES_DIR.is_dir():
+        out.update({p.name: str(p) for p in sorted(PROFILES_DIR.iterdir()) if p.is_dir()})
+    return out
+
+
+def add_profile(name: str) -> Path:
+    name = re.sub(r"[^\w.-]+", "-", name.strip()).strip("-.")
+    if not name or name == "default":
+        raise ConfigError("Pick another profile name")
+    p = PROFILES_DIR / name
+    p.mkdir(parents=True, exist_ok=True)
+    return p
 
 
 def account() -> dict:
@@ -185,9 +286,114 @@ def account() -> dict:
     if os.environ.get("CDCLI_DEMO"):
         return {"name": "Ada Lovelace", "email": "ada@example.com", "org": "Analytical Engines", "role": "admin"}
     try:
-        cj = read_json(HOME / ".claude.json")
+        cj = read_json(CLAUDE_JSON)
     except ConfigError:
         cj = {}
     a = cj.get("oauthAccount") or {}
     return {"name": a.get("displayName") or "", "email": a.get("emailAddress") or "",
             "org": a.get("organizationName") or "", "role": a.get("organizationRole") or ""}
+
+
+# --------------------------------------------------- terminal font & editor import
+_LOCALAPP = Path(os.environ.get("LOCALAPPDATA") or HOME / "AppData" / "Local")
+_ROAMING = Path(os.environ.get("APPDATA") or HOME / "AppData" / "Roaming")
+WT_SETTINGS = next((p for p in (_LOCALAPP / "Packages" / f"Microsoft.WindowsTerminal{x}_8wekyb3d8bbwe" / "LocalState"
+                                / "settings.json" for x in ("", "Preview")) if p.exists()), None) \
+    if not os.environ.get("CDCLI_DEMO") else None      # the demo never touches your real terminal
+
+
+def read_jsonc(path: Path) -> dict:
+    """JSON with comments and trailing commas (VS Code, Windows Terminal). Read only."""
+    t = Path(path).read_text(encoding="utf-8-sig")
+    t = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', lambda m: m.group(0) if m.group(0)[0] == '"' else "", t,
+               flags=re.S)
+    t = re.sub(r",(\s*[}\]])", r"\1", t)
+    d = json.loads(t or "{}")
+    return d if isinstance(d, dict) else {}
+
+
+def terminal_font() -> tuple[str, float] | None:
+    """Windows Terminal's default font (profiles.defaults.font), or None if not on Windows Terminal."""
+    if not WT_SETTINGS:
+        return None
+    try:
+        f = ((read_jsonc(WT_SETTINGS).get("profiles") or {}).get("defaults") or {}).get("font") or {}
+    except Exception:
+        return None
+    return f.get("face") or "Cascadia Mono", float(f.get("size") or 12)
+
+
+def set_terminal_font(face: str | None = None, size: float | None = None) -> None:
+    """Write Windows Terminal's default font. Refuses files with comments (it would lose them)."""
+    if not WT_SETTINGS:
+        raise ConfigError("Windows Terminal settings not found")
+    text = WT_SETTINGS.read_text(encoding="utf-8-sig")
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise ConfigError("Windows Terminal settings has comments; change the font in its Settings UI")
+    prof = data.setdefault("profiles", {})
+    if isinstance(prof, list):                     # old format: a bare list of profiles
+        raise ConfigError("old Windows Terminal settings format; change the font in its Settings UI")
+    font = prof.setdefault("defaults", {}).setdefault("font", {})
+    if face:
+        font["face"] = face
+    if size:
+        font["size"] = int(size) if float(size).is_integer() else float(size)
+    write_text_safe(WT_SETTINGS, json.dumps(data, indent=4, ensure_ascii=False) + "\n")
+
+
+def _editor_dirs() -> dict[str, Path]:
+    if os.name == "nt":
+        base = _ROAMING
+    elif os.uname().sysname == "Darwin":
+        base = HOME / "Library" / "Application Support"
+    else:
+        base = HOME / ".config"
+    return {"VS Code": base / "Code" / "User", "Cursor": base / "Cursor" / "User",
+            "Windsurf": base / "Windsurf" / "User", "VSCodium": base / "VSCodium" / "User"}
+
+
+def editors() -> list[str]:
+    return [n for n, d in _editor_dirs().items() if (d / "settings.json").exists()]
+
+
+_CODE_THEME_HINTS = [("dracula", "dracula"), ("monokai", "monokai"), ("one dark", "one-dark"), ("nord", "nord"),
+                     ("gruvbox", "gruvbox-dark"), ("solarized light", "solarized-light"),
+                     ("solarized", "solarized-dark"), ("github dark", "github-dark"), ("light", "friendly")]
+
+
+def import_editor(name: str, apply: bool = True) -> list[str]:
+    """Bring an editor's look (theme, code colours, font, vim) into the dashboard. Returns a report."""
+    d = _editor_dirs()[name]
+    s = read_jsonc(d / "settings.json")
+    report = []
+    theme = str(s.get("workbench.colorTheme") or "")
+    if theme:
+        light = "light" in theme.lower()
+        code = next((v for k, v in _CODE_THEME_HINTS if k in theme.lower()), "monokai")
+        if light and code in ("monokai", "dracula", "one-dark", "nord", "gruvbox-dark", "github-dark"):
+            code = "friendly"
+        if apply:
+            set_app("theme", "light" if light else "dark")
+            set_app("code_theme", code)
+        report.append(f"✓ Theme {theme!r} → dashboard {'light' if light else 'dark'}, code colours {code}")
+    else:
+        report.append("· No colour theme set in the editor (it uses its default)")
+    face = str(s.get("terminal.integrated.fontFamily") or s.get("editor.fontFamily") or "").split(",")[0].strip(" '\"")
+    size = s.get("terminal.integrated.fontSize") or s.get("editor.fontSize")
+    if face or size:
+        if WT_SETTINGS:
+            try:
+                if apply:
+                    set_terminal_font(face or None, size or None)
+                report.append(f"✓ Font {face or '(same)'} {size or ''} → Windows Terminal (restart the tab to see it)")
+            except ConfigError as e:
+                report.append(f"✗ Font {face} {size or ''}: {e}")
+        else:
+            report.append(f"· Font {face} {size or ''}: set it in your terminal's preferences (can't be changed from here)")
+    ext = (HOME / {"VS Code": ".vscode", "Cursor": ".cursor", "Windsurf": ".windsurf", "VSCodium": ".vscode-oss"}[name]
+           / "extensions")
+    if ext.is_dir() and any(p.name.lower().startswith("vscodevim.vim") for p in ext.iterdir()):
+        report.append("· Vim keys: run /vim in the terminal CLI to turn on Claude Code's vim mode")
+    return report

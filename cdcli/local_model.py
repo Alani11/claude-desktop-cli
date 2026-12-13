@@ -1,44 +1,295 @@
-"""Local model backend (colibri serving the abliterated Qwen4-35B-A3B) and chat handoff.
+"""Local AI models (any Anthropic-compatible server on this PC) and chat handoff.
 
-A chat moves between Claude and the local model as a *copy*: `handoff()` writes a new
+Backends found automatically:
+  colibri     ~/colibri (http://127.0.0.1:8000)
+  LM Studio   `lms` CLI; port from `lms server status`; chat models from `lms ls --json`
+  Ollama      http://127.0.0.1:11434 (`ollama serve`); models from /api/tags
+  custom      any URL in ~/.claude-desktop-cli/config.json -> "local_endpoints":
+              [{"name": "My box", "base_url": "http://host:port", "models": ["id"], "token": "..."}]
+All of them must answer Anthropic's POST /v1/messages (colibri, LM Studio 0.4+, Ollama 0.14+ do).
+
+A model is picked with the value "local:<backend>:<model id>" ("local:qwen4" = colibri, kept
+for old chats). Claude Code then runs against that server via ANTHROPIC_BASE_URL.
+
+A chat moves between Claude and a local model as a *copy*: `handoff()` writes a new
 transcript next to the original, cleaned for the target, and returns its session id.
 The original transcript is never modified, so you can always go back to it.
 
-  to local:  drop thinking blocks and bookkeeping records, shorten huge tool results,
-             keep only the newest turns that fit the local context window.
-  to claude: drop the local model's thinking blocks (their "colibri-local" signature
-             would be rejected by the Anthropic API) and bookkeeping records.
-
-CLI:  python -m cdcli.local_model handoff <session-id> local|claude
-      python -m cdcli.local_model status | start | stop
+CLI:  python -m cdcli.local_model list | status <value> | start <value>
+      python -m cdcli.local_model handoff <session-id> local|claude
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import time
 import urllib.request
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 HOME = Path.home()
 COLI = HOME / "colibri" / "c" / "coli"
-BASE_URL = "http://127.0.0.1:8000"
-MODEL_ID = "qwen4-35b-a3b-colibri"
-VALUE = "local:qwen4"                       # the dashboard's model-picker value
-LABEL = "Local · Qwen4 35B abliterated"
-DESC = "colibri on this PC: private, offline, slower"
-CTX_TOKENS = 65536
-BUDGET_TOKENS = 24000                       # history kept on handoff; leaves room for prompt + answer
+LMS = shutil.which("lms") or str(HOME / ".lmstudio" / "bin" / ("lms.exe" if os.name == "nt" else "lms"))
+VALUE = "local:qwen4"                      # legacy value: colibri's default model
+BUDGET_TOKENS = 24000                      # fallback history budget on handoff
 TOOL_RESULT_CHARS = 4000
-# Claude Code's own prompt is huge with every plugin/MCP/skill: keep the local one minimal.
-CLI_ARGS = ["--bare", "--strict-mcp-config", "--disable-slash-commands",
-            "--model", MODEL_ID]
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 KEEP_TYPES = ("user", "assistant")
-LINKS = HOME / ".claude-desktop-cli" / "handoffs.json"   # local copy id -> {origin, base}
+APP_DIR = Path(os.environ.get("CDCLI_HOME") or HOME / ".claude-desktop-cli")
+LINKS = APP_DIR / "handoffs.json"          # local copy id -> {origin, base}
+LABEL = "Local model"                      # generic label (picker shows the real model name)
+DESC = "Runs on this PC: private, offline"
+
+
+@dataclass
+class Model:
+    value: str          # local:<backend>:<id>
+    backend: str        # colibri | lmstudio | ollama | custom:<name>
+    model_id: str
+    label: str
+    base_url: str
+    ctx: int = 32768
+    token: str = "local"
+    running: bool = False
+    note: str = ""
+
+
+def _http_json(url: str, timeout: float = 2.0, data: bytes | None = None):
+    req = urllib.request.Request(url, data=data, headers={"content-type": "application/json"} if data else {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace") or "null")
+
+
+def _run(args: list[str], timeout: int = 20) -> str:
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, creationflags=NOWIN)
+        return (r.stdout + r.stderr).strip()
+    except Exception:
+        return ""
+
+
+def is_local(model: str | None) -> bool:
+    return bool(model) and model.startswith("local:")
+
+
+def _cfg() -> dict:
+    try:
+        return json.loads((APP_DIR / "config.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+# ------------------------------------------------------------------ discovery
+def _colibri() -> list[Model]:
+    if not COLI.is_file():
+        return []
+    base = "http://127.0.0.1:8000"
+    try:
+        data = _http_json(base + "/v1/models", 1.0)
+        ms = [(m["id"], int(m.get("context_length") or 65536)) for m in data.get("data") or []]
+        running = True
+    except Exception:
+        ms, running = [("qwen4-35b-a3b-colibri", 65536)], False
+    return [Model(f"local:colibri:{mid}", "colibri", mid, f"{mid} · colibri", base, ctx, "colibri", running)
+            for mid, ctx in ms]
+
+
+def _lms_port() -> int:
+    m = re.search(r"port (\d+)", _run([LMS, "server", "status"], 15))
+    return int(m.group(1)) if m else 1234
+
+
+def lmstudio_models(listing: list[dict], port: int, loaded: set[str]) -> list[Model]:
+    """Chat models from `lms ls --json` (embedding models can't chat)."""
+    out = []
+    for m in listing:
+        if m.get("type") != "llm":
+            continue
+        key = m.get("modelKey") or m.get("path")
+        out.append(Model(f"local:lmstudio:{key}", "lmstudio", key, f"{m.get('displayName') or key} · LM Studio",
+                         f"http://127.0.0.1:{port}", int(m.get("maxContextLength") or 32768), "lmstudio",
+                         key in loaded, "" if key in loaded else "loads on first use"))
+    return out
+
+
+def _lmstudio() -> list[Model]:
+    if not os.path.isfile(LMS):
+        return []
+    try:
+        listing = json.loads(_run([LMS, "ls", "--json"], 20) or "[]")
+    except ValueError:
+        return []
+    port = _lms_port()
+    try:
+        loaded = {m["id"] for m in _http_json(f"http://127.0.0.1:{port}/v1/models", 1.0).get("data") or []}
+    except Exception:
+        loaded = set()
+    return lmstudio_models(listing, port, loaded)
+
+
+def _ollama() -> list[Model]:
+    base = "http://127.0.0.1:11434"
+    try:
+        tags = _http_json(base + "/api/tags", 0.5).get("models") or []
+        running = True
+    except Exception:
+        if not shutil.which("ollama"):
+            return []
+        tags = [{"name": l.split()[0]} for l in _run(["ollama", "list"]).splitlines()[1:] if l.strip()]
+        running = False
+    return [Model(f"local:ollama:{t['name']}", "ollama", t["name"], f"{t['name']} · Ollama", base, 32768, "ollama",
+                  running) for t in tags if "embed" not in t["name"]]
+
+
+def _custom() -> list[Model]:
+    out = []
+    for e in _cfg().get("local_endpoints") or []:
+        name, base = e.get("name") or "custom", (e.get("base_url") or "").rstrip("/")
+        if not base:
+            continue
+        for mid in e.get("models") or []:
+            out.append(Model(f"local:custom:{name}:{mid}", f"custom:{name}", mid, f"{mid} · {name}", base,
+                             int(e.get("context") or 32768), e.get("token") or "local", True))
+    return out
+
+
+_cache: tuple[float, list[Model]] = (0.0, [])
+
+
+def models(fresh: bool = False) -> list[Model]:
+    """Every local model on this PC (cached 20 s)."""
+    global _cache
+    if os.environ.get("CDCLI_DEMO"):
+        return [Model("local:ollama:qwen3:8b", "ollama", "qwen3:8b", "qwen3:8b · Ollama", "http://127.0.0.1:11434",
+                      32768, "ollama", True),
+                Model("local:lmstudio:gemma-4-12b", "lmstudio", "gemma-4-12b", "Gemma 4 12B · LM Studio",
+                      "http://127.0.0.1:1234", 32768, "lmstudio", False, "loads on first use")]
+    if not fresh and time.time() - _cache[0] < 20:
+        return _cache[1]
+    found: list[Model] = []
+    for fn in (_colibri, _lmstudio, _ollama, _custom):
+        try:
+            found += fn()
+        except Exception:
+            pass
+    _cache = (time.time(), found)
+    return found
+
+
+def installed() -> bool:
+    """Cheap check (no network): is any local runtime on this PC?"""
+    return bool(os.environ.get("CDCLI_DEMO") or _cache[1] or COLI.is_file() or os.path.isfile(LMS)
+                or shutil.which("ollama") or _cfg().get("local_endpoints"))
+
+
+def get(value: str | None) -> Model | None:
+    if not is_local(value):
+        return None
+    ms = models()
+    if value == VALUE:                                  # legacy "local:qwen4"
+        return next((m for m in ms if m.backend == "colibri"), None)
+    hit = next((m for m in ms if m.value == value), None)
+    if hit:
+        return hit
+    parts = value.split(":", 2)                         # not found right now: rebuild from the value
+    if len(parts) == 3:
+        backend, mid = parts[1], parts[2]
+        base = {"colibri": "http://127.0.0.1:8000", "ollama": "http://127.0.0.1:11434",
+                "lmstudio": "http://127.0.0.1:1234"}.get(backend)
+        if base:
+            return Model(value, backend, mid, f"{mid} · {backend}", base)
+    return None
+
+
+def label(value: str | None) -> str:
+    m = get(value)
+    return f"Local · {m.label}" if m else LABEL
+
+
+def env(base: dict | None = None, value: str | None = VALUE) -> dict:
+    m = get(value) or Model(VALUE, "colibri", "qwen4-35b-a3b-colibri", "", "http://127.0.0.1:8000", 65536, "colibri")
+    e = dict(os.environ if base is None else base)
+    e.update(ANTHROPIC_BASE_URL=m.base_url, ANTHROPIC_AUTH_TOKEN=m.token, ANTHROPIC_API_KEY="",
+             ANTHROPIC_MODEL=m.model_id, ANTHROPIC_DEFAULT_OPUS_MODEL=m.model_id,
+             ANTHROPIC_DEFAULT_SONNET_MODEL=m.model_id, ANTHROPIC_DEFAULT_HAIKU_MODEL=m.model_id,
+             CLAUDE_CODE_SUBAGENT_MODEL=m.model_id, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+             API_TIMEOUT_MS="3000000", CLAUDE_CODE_MAX_OUTPUT_TOKENS="8192",
+             CLAUDE_CODE_MAX_CONTEXT_TOKENS=str(m.ctx))
+    return e
+
+
+def cli_args(value: str | None = VALUE) -> list[str]:
+    """Claude Code's own prompt is huge with every plugin/MCP/skill: keep the local one minimal."""
+    m = get(value)
+    return ["--bare", "--strict-mcp-config", "--disable-slash-commands",
+            "--model", m.model_id if m else "qwen4-35b-a3b-colibri"]
+
+
+CLI_ARGS = cli_args()   # back-compat
+
+
+def budget(value: str | None) -> int:
+    m = get(value)
+    return max(4000, int(m.ctx * 0.4)) if m else BUDGET_TOKENS
+
+
+# ------------------------------------------------------------------ servers
+def ready(value: str | None = VALUE) -> bool:
+    m = get(value)
+    if not m:
+        return False
+    try:
+        if m.backend == "colibri":
+            j = _http_json(m.base_url + "/health")
+            return j.get("loaded", True) is not False
+        if m.backend == "ollama":
+            _http_json(m.base_url + "/api/tags")
+            return True
+        if m.backend == "lmstudio":
+            ids = {x["id"] for x in _http_json(m.base_url + "/v1/models").get("data") or []}
+            return m.model_id in ids
+        return True
+    except Exception:
+        return False
+
+
+def start(value: str | None = VALUE, wait_s: int = 600) -> str | None:
+    """Make the server (and model) ready. Returns an error message, or None when ready."""
+    m = get(value)
+    if not m:
+        return f"local model not found: {value}"
+    if ready(value):
+        return None
+    if m.backend == "colibri":
+        if not COLI.is_file():
+            return f"colibri not found at {COLI}"
+        _run([sys.executable, str(COLI), "start", "--background", "--no-browser"], 120)
+    elif m.backend == "lmstudio":
+        _run([LMS, "server", "start"], 60)
+        _run([LMS, "load", m.model_id, "--yes"], wait_s)
+    elif m.backend == "ollama":
+        exe = shutil.which("ollama")
+        if not exe:
+            return "Ollama is not running and `ollama` is not installed"
+        subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NOWIN)
+    else:
+        return f"{m.label} is not answering at {m.base_url}"
+    t = time.time()
+    while time.time() - t < wait_s:
+        if ready(value):
+            return None
+        time.sleep(2)
+    return f"{m.label} did not become ready"
+
+
+def stop() -> str:
+    return _run([sys.executable, str(COLI), "stop"], 120) if COLI.is_file() else ""
 
 
 def _links() -> dict:
@@ -53,69 +304,17 @@ def _save_link(new_id: str, origin: str, base: int, first: str) -> None:
     j[new_id] = {"origin": origin, "base": base, "first": first}
     LINKS.parent.mkdir(parents=True, exist_ok=True)
     LINKS.write_text(json.dumps(j, indent=1), encoding="utf-8")
+
+
 DROP_KEYS = ("requestRef", "requestId", "apiBlockIndex", "promptCacheRequested", "requestedModel",
              "advisorModel", "madeBy", "attributionSkill", "dataFlowOn", "thinkingDisplay",
              "thinkingDurationMs", "promptId", "turnPromptId", "turnOrigin", "turnPosition", "rowSource")
 
 
-def is_local(model: str | None) -> bool:
-    return bool(model) and model.startswith("local:")
-
-
-def env(base: dict | None = None) -> dict:
-    e = dict(os.environ if base is None else base)
-    e.update(ANTHROPIC_BASE_URL=BASE_URL, ANTHROPIC_AUTH_TOKEN="colibri", ANTHROPIC_API_KEY="",
-             ANTHROPIC_MODEL=MODEL_ID, ANTHROPIC_DEFAULT_OPUS_MODEL=MODEL_ID,
-             ANTHROPIC_DEFAULT_SONNET_MODEL=MODEL_ID, ANTHROPIC_DEFAULT_HAIKU_MODEL=MODEL_ID,
-             CLAUDE_CODE_SUBAGENT_MODEL=MODEL_ID, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
-             API_TIMEOUT_MS="3000000", CLAUDE_CODE_MAX_OUTPUT_TOKENS="8192",
-             CLAUDE_CODE_MAX_CONTEXT_TOKENS=str(CTX_TOKENS))
-    return e
-
-
-# ------------------------------------------------------------------ server
-def installed() -> bool:
-    return COLI.is_file()
-
-
-def ready() -> bool:
-    try:
-        with urllib.request.urlopen(BASE_URL + "/health", timeout=2) as r:
-            body = r.read().decode("utf-8", "replace")
-        j = json.loads(body) if body.strip().startswith("{") else {}
-        return r.status == 200 and j.get("loaded", True) is not False
-    except Exception:
-        return False
-
-
-def _coli(*args: str, timeout: int = 120) -> str:
-    r = subprocess.run([sys.executable, str(COLI), *args], capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout, creationflags=NOWIN)
-    return (r.stdout + r.stderr).strip()
-
-
-def start(wait_s: int = 600) -> str | None:
-    """Start colibri if it is not answering. Returns an error message, or None when ready."""
-    if ready():
-        return None
-    if not installed():
-        return f"colibri not found at {COLI}"
-    _coli("start", "--background", "--no-browser")
-    t = time.time()
-    while time.time() - t < wait_s:
-        if ready():
-            return None
-        time.sleep(2)
-    return "colibri did not become ready (see `coli logs -n 50`)"
-
-
-def stop() -> str:
-    return _coli("stop")
-
-
 # ------------------------------------------------------------------ handoff
 def find_transcript(session_id: str) -> Path | None:
-    hits = list((HOME / ".claude" / "projects").glob(f"*/{session_id}.jsonl"))
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME / ".claude")
+    hits = list((root / "projects").glob(f"*/{session_id}.jsonl"))
     return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
 
 
@@ -157,7 +356,8 @@ def _clean_content(content, target: str):
     for b in content or []:
         t = b.get("type")
         if t in ("thinking", "redacted_thinking"):
-            if target == "local" or b.get("signature") == "colibri-local":
+            # real Claude signatures are long; local servers write none or a short tag
+            if target == "local" or len(b.get("signature") or "") < 100:
                 continue
         if target == "local" and t == "tool_result":
             b = dict(b)
@@ -255,11 +455,15 @@ def main(argv: list[str]) -> int:
         print(new_id)
         print(json.dumps(st), file=sys.stderr)
         return 0
+    if argv[:1] == ["list"]:
+        for m in models(fresh=True):
+            print(f"{'on ' if m.running else 'off'}  {m.value}  ctx={m.ctx}  {m.note}")
+        return 0
     if argv[:1] == ["status"]:
-        print("ready" if ready() else "not running")
+        print("ready" if ready(argv[1] if len(argv) > 1 else VALUE) else "not running")
         return 0
     if argv[:1] == ["start"]:
-        err = start()
+        err = start(argv[1] if len(argv) > 1 else VALUE)
         print(err or "ready")
         return 1 if err else 0
     if argv[:1] == ["stop"]:

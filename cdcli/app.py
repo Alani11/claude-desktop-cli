@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import subprocess
 import time
 import uuid
 from typing import Callable
@@ -12,7 +14,7 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
-from textual.events import Click
+from textual.events import Click, Key, MouseDown
 from textual.widget import Widget
 from textual.widgets import Button, Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
@@ -21,12 +23,12 @@ from . import local_model
 from . import catalog, config, desktop_mcp, extras, sources, transcript
 from .settings_screen import AccountMenu, FileEditor, SettingsScreen, URLS
 from .chat import ChatSession
-from .fmt import (BG_ACTIVE, BG_CHIP, CAT_COLORS, DIM, FAINT, FG, FG2, GREEN, ORANGE,
+from .fmt import (BG_ACTIVE, BG_CHIP, BORDER, CAT_COLORS, DIM, FAINT, FG, FG2, GREEN, ORANGE,
                   PERMISSION, RED, RULE, ago, bar, clock, lr, markdown_inline, model_name,
                   reset_text, tokens)
 from .probe import PERM_FLAG, ClaudeProc, Probe
 from .usage import Usage, fetch_usage
-from .widgets import AttachScreen, Chip, Composer, NewChatScreen, PermissionCard, PickerScreen, TextScreen
+from .widgets import AttachScreen, Chip, Composer, NewChatScreen, PermissionCard, PickerScreen, PromptScreen, TextScreen
 
 Line = tuple[Text, "str | None"]
 
@@ -57,7 +59,7 @@ CONSOLE_CMDS = {"/login", "/logout", "/doctor", "/status", "/hooks", "/agents", 
                 "/plugins", "/ide", "/terminal-setup", "/install-github-app", "/theme", "/vim", "/keybindings",
                 "/statusline", "/privacy-settings", "/upgrade", "/extra-usage", "/bug", "/feedback", "/output-style",
                 "/add-dir", "/export", "/rewind", "/todos", "/bashes", "/tasks", "/release-notes", "/migrate-installer"}
-MODALS = (PickerScreen, NewChatScreen, AttachScreen, TextScreen, FileEditor, AccountMenu)
+MODALS = (PickerScreen, NewChatScreen, AttachScreen, TextScreen, FileEditor, AccountMenu, PromptScreen)
 LOCAL_DESC = {
     "/new": "Start a new chat in a folder", "/settings": "Open Settings (Ctrl+, or F2)",
     "/config": "Open Settings (the CLI's own /config: Settings › Help)",
@@ -68,7 +70,7 @@ LOCAL_DESC = {
     "/paste": "Attach the image on the clipboard", "/diff": "Show changed files", "/open": "Open a file, folder or URL",
     "/terminal": "Open this chat in the interactive CLI", "/skills": "List all skills",
     "/remote-control": "Turn Remote Control on/off for this chat", "/resume": "Open another chat",
-    "/local": "Continue this chat on the local Qwen4 model (colibri)",
+    "/local": "Pick a local model on this PC (colibri, LM Studio, Ollama…) and continue the chat on it",
     "/claude": "Continue this chat on Claude again (/claude opus|sonnet|haiku)",
     "/refresh": "Reload everything", "/usage": "Plan usage", "/context": "Context breakdown",
     "/mcp": "Show all connectors", "/help": "Keys and commands", "/quit": "Quit",
@@ -231,6 +233,7 @@ class DesktopApp(App):
         self.slash: list[dict] = []
         self.cmd_meta: dict[str, tuple[str, str]] = {}
         self.cfg = config.app_config()
+        self._last_active = self._use_start = time.monotonic()
         self.view: str = self.cfg.get("transcript_view") if self.cfg.get("transcript_view") in VIEWS else "normal"
         self.unseen: set[str] = set(sources.load_store().get("unseen") or [])  # finished while you were elsewhere
         self.panel_hidden_by_width = False
@@ -306,7 +309,47 @@ class DesktopApp(App):
         if self.use_probe:
             self.set_interval(PROBE_EVERY, self.refresh_probe)
         self.set_interval(1, lambda: self.query_one("#context", LineView).refresh(layout=False))
+        self.set_interval(60, self.wellbeing_tick)
         self.apply_app_config()
+        if config.quiet_now():
+            self.notify("It's within your quiet hours (Settings › Wellbeing). Alerts are muted.", timeout=6)
+
+    # ------------------------------------------------------ notifications & wellbeing
+    async def on_event(self, event) -> None:
+        if isinstance(event, (Key, MouseDown)):
+            now = time.monotonic()
+            if now - self._last_active > 600:        # back after 10+ min away: that was a break
+                self._use_start = now
+            self._last_active = now
+        await super().on_event(event)
+
+    def alert(self, title: str, body: str) -> None:
+        """Bell and/or desktop toast for a background chat, unless it's quiet hours."""
+        if config.quiet_now():
+            return
+        if self.cfg.get("notify_bell"):
+            self.bell()
+        if self.cfg.get("notify_desktop"):
+            extras.toast(title, body)
+
+    def wellbeing_tick(self) -> None:
+        now = time.monotonic()
+        if now - self._last_active > 120:             # away: don't count
+            return
+        c = self.cfg
+        brk = int(c.get("break_minutes") or 0)
+        if brk and now - self._use_start >= brk * 60:
+            self._use_start = now
+            self.notify(f"You've been at it for {brk} minutes. A short break helps: stretch, water, look away.",
+                        title="Break reminder", timeout=20)
+            if not config.quiet_now() and c.get("notify_desktop"):
+                extras.toast("Break reminder", f"{brk} minutes of focus. Time for a short break.")
+        day = time.strftime("%Y-%m-%d")
+        used = config.add_usage_minute(day)
+        lim = int(c.get("daily_limit_minutes") or 0)
+        if lim and used == lim:
+            self.notify(f"You've reached today's time limit ({lim // 60}h{lim % 60:02d}). You can keep going; "
+                        "change it in Settings › Wellbeing.", title="Time limit", severity="warning", timeout=30)
 
     # ------------------------------------------------------------- settings
     def apply_app_config(self, rerender: bool = False, reload_sessions: bool = False) -> None:
@@ -380,8 +423,83 @@ class DesktopApp(App):
             elif v in URLS:
                 self.handle_action(f"open:{URLS[v]}")
             elif v == "logout":
-                self.action_terminal("/logout")
+                self.auth_logout()
+            elif v == "switch":
+                self.switch_account()
         self.push_screen(AccountMenu(email), done)
+
+    # ------------------------------------------------------------- accounts
+    def auth_login(self, method: str = "claudeai") -> None:
+        """Sign in (or into another account) with `claude auth login` in a terminal window."""
+        if sources.DEMO:
+            self.notify("Demo mode: accounts are not touched.", timeout=4)
+            return
+        if extras.open_console(["auth", "login", f"--{method}"], os.getcwd(), title="Claude login") is None:
+            self.notify("claude CLI not found on PATH", severity="error")
+        else:
+            self.notify("Finish signing in in the new window, then press Refresh in Settings › Account.", timeout=8)
+
+    def auth_logout(self) -> None:
+        if sources.DEMO:
+            self.notify("Demo mode: accounts are not touched.", timeout=4)
+            return
+        who = config.account().get("email") or "this account"
+
+        def go(v):
+            if v != "yes":
+                return
+            async def run():
+                exe = shutil.which("claude")
+                r = await asyncio.to_thread(subprocess.run, [exe, "auth", "logout"], capture_output=True, text=True,
+                                            timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                ok = r.returncode == 0
+                self.notify("Logged out." if ok else f"Logout failed: {(r.stderr or r.stdout).strip()[:200]}",
+                            severity="information" if ok else "error", timeout=6)
+                self.ident = sources.identity()
+                self.repaint()
+            self.run_worker(run(), group="auth", exclusive=True)
+        self.push_screen(PickerScreen(f"Log out of {who}?", [
+            ("no", "Cancel", ""), ("yes", "Log out", "Chats stay on disk. Sign in again any time.")], "no"), go)
+
+    def switch_account(self) -> None:
+        """Pick an account profile (each has its own login, settings and chats) or add one."""
+        cur = config.app_config().get("profile") or "default"
+        opts = [(n, n, d) for n, d in config.profiles().items()]
+        opts.append(("__new__", "+ Add another account…", "Creates a profile, then opens the login window"))
+        self.push_screen(PickerScreen("Switch account", opts, cur), self._profile_chosen)
+
+    def _profile_chosen(self, v: str | None) -> None:
+        if not v:
+            return
+        if v == "__new__":
+            self.push_screen(PromptScreen("New account profile", "Name, e.g. work"), self._add_profile)
+            return
+        if v == (config.app_config().get("profile") or "default"):
+            return
+        if os.environ.get("CLAUDE_CONFIG_DIR") and not os.environ.get("CDCLI_PROFILE_SET"):
+            self.notify("CLAUDE_CONFIG_DIR is set in your environment, so it decides the account. "
+                        "Unset it to use profiles.", severity="warning", timeout=10)
+            return
+        config.set_app("profile", v)
+        if any(c.running for c in self.chats.values()):
+            self.notify(f"Profile {v} is used from the next start (a chat is still running).", timeout=8)
+            return
+        self.exit("restart")
+
+    def _add_profile(self, name: str | None) -> None:
+        if not name:
+            return
+        try:
+            d = config.add_profile(name)
+        except config.ConfigError as e:
+            self.notify(str(e), severity="error")
+            return
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=str(d))
+        exe = shutil.which("claude")
+        if exe:
+            extras.open_console(["auth", "login"], os.getcwd(), title=f"Claude login ({d.name})", env=env)
+        self.notify(f"Profile {d.name} created. Sign in in the new window, then Switch account → {d.name}.",
+                    timeout=10)
 
     # ------------------------------------------------------------- helpers
     def chat_for(self, s: sources.Session | None) -> ChatSession | None:
@@ -396,7 +514,7 @@ class DesktopApp(App):
 
     def model_label(self, m: str | None) -> str:
         if local_model.is_local(m):
-            return local_model.LABEL
+            return local_model.label(m)
         if not m or m == "default":
             d = next((x for x in self.models if x.get("value") == "default"), None)
             return "Default" + (f" ({model_name(d.get('resolvedModel'))})" if d and d.get("resolvedModel") else "")
@@ -417,7 +535,7 @@ class DesktopApp(App):
     def _build_cmd_meta(self) -> None:
         meta: dict[str, tuple[str, str]] = {}
         for name, desc in LOCAL_DESC.items():
-            if name in ("/local", "/claude") and not local_model.installed():
+            if name == "/claude" and not local_model.installed():
                 continue
             meta[name] = (desc, "app")
         for name in sorted(CONSOLE_CMDS):
@@ -816,8 +934,7 @@ class DesktopApp(App):
             if t == "control_request" and chat.perms and not is_active:
                 title = next((s.title for s in self.sessions if s.id == chat.sid), "a chat")
                 self.notify(f"Claude needs permission in “{title}”", severity="warning", timeout=8)
-                if self.cfg.get("notify_bell"):
-                    self.bell()
+                self.alert("Claude needs you", f"Permission request in “{title}”")
             if t == "result":
                 self._touch(chat.sid)
                 chat.known_size = self._tx_size(chat.cli_session_id)
@@ -826,8 +943,7 @@ class DesktopApp(App):
                     self._save_unseen()
                     title = next((s.title for s in self.sessions if s.id == chat.sid), "a chat")
                     self.notify(f"“{title}” finished", timeout=5)
-                    if self.cfg.get("notify_bell"):
-                        self.bell()
+                    self.alert("Claude finished", f"“{title}” is ready")
                 if getattr(chat, "restart_needed", False):
                     self._drop_chat(chat)
                 self.refresh_usage()
@@ -925,9 +1041,9 @@ class DesktopApp(App):
             if not os.path.isdir(s.cwd):
                 self.notify(f"Folder no longer exists: {s.cwd}", severity="error")
                 return None
-            if local_model.is_local(s.model) and not await asyncio.to_thread(local_model.ready):
-                self.update_status("Starting the local model (colibri)… first load takes a minute or two")
-                err = await asyncio.to_thread(local_model.start)
+            if local_model.is_local(s.model) and not await asyncio.to_thread(local_model.ready, s.model):
+                self.update_status("Starting the local model… first load can take a minute or two")
+                err = await asyncio.to_thread(local_model.start, s.model)
                 if err:
                     self.notify(f"Local model: {err}", severity="error", timeout=12)
                     self.update_status()
@@ -1064,7 +1180,7 @@ class DesktopApp(App):
         on, why = self.remote
         if s and s.steered_remote:
             on = True
-        toggle = (Text.assemble(("●", "#e8e6df on #4a4946"), ("  ", "on #4a4946")) if on is False else
+        toggle = (Text.assemble(("●", f"{FG} on {BORDER}"), ("  ", f"on {BORDER}")) if on is False else
                   Text.assemble(("  ", f"on {GREEN}"), ("●", f"#ffffff on {GREEN}")) if on else Text("unavailable", style=FAINT))
         rc = self.rc_procs.get(s.id) if s else None
         if rc is not None and rc.poll() is None:
@@ -1188,14 +1304,14 @@ class DesktopApp(App):
                     name = "System tools"
                 used[name] = used.get(name, 0) + n
         used_rows = sorted(used.items(), key=lambda kv: -kv[1])
-        parts = [(n, CAT_COLORS.get(k, "#8f8e8a")) for k, n in used_rows]
-        parts += [(n, CAT_COLORS.get(k, "#3b3a37")) for k, n in buffer]
+        parts = [(n, CAT_COLORS.get(k, CAT_COLORS["Custom agents"])) for k, n in used_rows]
+        parts += [(n, CAT_COLORS.get(k, CAT_COLORS["Free space"])) for k, n in buffer]
         out.append((bar(parts, maxt or total, w), None))
         out.append((Text(""), None))
 
         def row(name: str, n: float, pct_text: str | None = None, link: bool = False, action=None, deferred=False):
-            color = CAT_COLORS.get(name, "#8f8e8a")
-            left = Text.assemble(("■ ", "#5d5c58" if deferred else color),
+            color = CAT_COLORS.get(name, CAT_COLORS["Custom agents"])
+            left = Text.assemble(("■ ", CAT_COLORS["Autocompact buffer"] if deferred else color),
                                  (name, f"{FG2} underline" if link else FG2))
             p = pct_text if pct_text is not None else (f"{n / maxt * 100:.1f}%" if maxt else "—")
             right = Text.assemble((f"{tokens(n):>6}", DIM), (f"{p:>7}" if p != "—" else "    —", DIM))
@@ -1420,17 +1536,39 @@ class DesktopApp(App):
         if what == "model":
             models = [m for m in (self.models or FALLBACK_MODELS)]
             opts = [(m["value"], m.get("displayName") or m["value"], m.get("description") or "") for m in models]
-            if local_model.installed() and not any(o[0] == local_model.VALUE for o in opts):
-                opts.append((local_model.VALUE, local_model.LABEL, local_model.DESC))
             cur = s.model or "default"
             if cur not in [o[0] for o in opts]:
                 opts.insert(0, (cur, self.model_label(cur), "current"))
-            self.push_screen(PickerScreen("Model", opts, cur), lambda v: v and self.apply_setting("model", v))
+            if local_model.installed():
+                opts.append(("__local__", "Local models…", "Run a model on this PC (colibri, LM Studio, Ollama, custom)"))
+            self.push_screen(PickerScreen("Model", opts, cur),
+                             lambda v: v and (self.pick_local() if v == "__local__" else self.apply_setting("model", v)))
         elif what == "effort":
             self.push_screen(PickerScreen("Effort", EFFORTS, s.effort), lambda v: v and self.apply_setting("effort", v))
         elif what == "perm":
             self.push_screen(PickerScreen("Permission mode", PERM_MODES, s.permission_mode or "default"),
                              lambda v: v and self.apply_setting("permission_mode", v))
+
+    @work(group="local", exclusive=True)
+    async def pick_local(self, name: str = "") -> None:
+        """/local: list the local models on this PC and switch the chat to one."""
+        self.update_status("Looking for local models…")
+        ms = await asyncio.to_thread(local_model.models, True)
+        self.update_status()
+        if not ms:
+            self.notify("No local models found. Install colibri, LM Studio (with a chat model) or Ollama, "
+                        "or add an endpoint in Settings › Local models.", severity="warning", timeout=10)
+            return
+        if name:
+            hit = next((m for m in ms if name.lower() in m.value.lower()), None)
+            if not hit:
+                self.notify(f"No local model matches '{name}'.", severity="warning")
+                return
+            return self.apply_setting("model", hit.value)
+        cur = self.active.model if self.active else None
+        opts = [(m.value, m.label, ("● running" if m.running else "○ starts on use") + f" · {m.ctx // 1024}k context"
+                 + (f" · {m.note}" if m.note else "")) for m in ms]
+        self.push_screen(PickerScreen("Local model", opts, cur), lambda v: v and self.apply_setting("model", v))
 
     @work(group="setting")
     async def apply_setting(self, key: str, value: str) -> None:
@@ -1440,6 +1578,13 @@ class DesktopApp(App):
         if key == "model" and local_model.is_local(value) != local_model.is_local(s.model):
             if not await self.handoff(s, value):
                 return
+        elif key == "model" and local_model.is_local(value) and value != s.model:
+            c = self.chat_for(s)             # another local server: the process must restart with its URL
+            if c and c.running:
+                self.notify("Wait for the current reply to finish, then switch.", severity="warning")
+                return
+            if c:
+                self._drop_chat(c)
         setattr(s, key, value)
         store = sources.load_store()
         if s.id in store["chats"]:
@@ -1477,8 +1622,8 @@ class DesktopApp(App):
     async def handoff(self, s: sources.Session, value: str) -> bool:
         """Move the chat between Claude and the local model as a cleaned copy (the original stays)."""
         to_local = local_model.is_local(value)
-        if to_local and not local_model.installed():
-            self.notify("The local model is not installed (~/colibri).", severity="error")
+        if to_local and not local_model.get(value):
+            self.notify(f"Local model not found: {value}", severity="error")
             return False
         c = self.chat_for(s)
         if c and c.running:
@@ -1489,7 +1634,7 @@ class DesktopApp(App):
         if s.cli_session_id and sources.find_transcript(s.cli_session_id):
             try:
                 new_id, st = await asyncio.to_thread(local_model.handoff, s.cli_session_id,
-                                                     "local" if to_local else "claude")
+                                                     "local" if to_local else "claude", local_model.budget(value))
             except Exception as e:
                 self.notify(f"Handoff failed: {e}", severity="error", timeout=10)
                 return False
@@ -1501,8 +1646,8 @@ class DesktopApp(App):
             self.notify(f"Chat handed to {'the local model' if to_local else 'Claude'}: {st['kept']} messages{cut}. "
                         f"Original kept as {old[:8]}.", timeout=8)
         if to_local:
-            self.update_status("Starting the local model (colibri)…")
-            err = await asyncio.to_thread(local_model.start)
+            self.update_status(f"Starting {local_model.label(value)}…")
+            err = await asyncio.to_thread(local_model.start, value)
             self.update_status()
             if err:
                 self.notify(f"Local model: {err}", severity="error", timeout=12)
@@ -1700,11 +1845,11 @@ class DesktopApp(App):
             args = [cmd]
         elif s and s.cli_session_id and sources.find_transcript(s.cli_session_id):
             args = ["--resume", s.cli_session_id]
-        loc = bool(s and local_model.is_local(s.model)) and not cmd
-        if loc and not local_model.ready():
+        loc = s.model if s and local_model.is_local(s.model) and not cmd else None
+        if loc and not local_model.ready(loc):
             async def boot():
-                self.update_status("Starting the local model (colibri)…")
-                err = await asyncio.to_thread(local_model.start)
+                self.update_status(f"Starting {local_model.label(loc)}…")
+                err = await asyncio.to_thread(local_model.start, loc)
                 self.update_status()
                 if err:
                     self.notify(f"Local model: {err}", severity="error", timeout=12)
@@ -1933,8 +2078,8 @@ class DesktopApp(App):
                 self.action_cycle_view()
         elif word in CONSOLE_CMDS:
             self.action_terminal(cmd)
-        elif word == "/local" and local_model.installed():
-            self.apply_setting("model", local_model.VALUE)
+        elif word == "/local":
+            self.pick_local(rest)
         elif word == "/claude" and local_model.installed():
             self.apply_setting("model", rest if rest in ("opus", "sonnet", "haiku") else "default")
         elif word == "/model":

@@ -19,6 +19,8 @@ RULE = "#33322f"
 ORANGE = "#e0893f"
 RED = "#e5584f"
 GREEN = "#2fb37f"
+BORDER = "#4a4946"
+CODE_THEME = "monokai"            # pygments style for code blocks (Settings › Appearance)
 
 CAT_COLORS = {
     "Messages": "#3d84f0",
@@ -30,6 +32,55 @@ CAT_COLORS = {
     "Autocompact buffer": "#5d5c58",
     "Free space": "#3b3a37",
 }
+
+
+# Other themes = a swap table from the dark palette above (also applied to app.tcss).
+THEMES: dict[str, dict[str, str]] = {
+    "dark": {},
+    "light": {"#1f1f1e": "#faf9f5", "#262624": "#f0eee6", "#2e2e2c": "#e6e4da", "#2b2b29": "#ebe9e1",
+              "#33322f": "#dedcd3", "#3a3936": "#d3d1c8", "#3d3c39": "#cdcbc2", "#4a4946": "#b5b3aa",
+              "#3b3a37": "#d8d6cd", "#5d5c58": "#a19f97", "#e8e6df": "#1f1e1d", "#cfcdc6": "#3d3c38",
+              "#9c9a93": "#66645e", "#6f6d68": "#8a8882", "#bdbbb4": "#55534e", "#8f8e8a": "#75736d",
+              "#e0893f": "#b85a17", "#d97757": "#c15f3c", "#e5584f": "#c4362d", "#2fb37f": "#1d8a5f",
+              "#2a3f61": "#cfe0fa", "#5fb87a": "#2f8a4a", "#e5675f": "#c4362d"},
+    "contrast": {"#1f1f1e": "#000000", "#262624": "#0c0c0c", "#2e2e2c": "#262626", "#2b2b29": "#1a1a1a",
+                 "#33322f": "#5a5a5a", "#3a3936": "#6a6a6a", "#3d3c39": "#707070", "#4a4946": "#8a8a8a",
+                 "#e8e6df": "#ffffff", "#cfcdc6": "#f2f2f2", "#9c9a93": "#d0d0d0", "#6f6d68": "#ababab",
+                 "#e0893f": "#ffa24d", "#2fb37f": "#3ddc97", "#e5584f": "#ff6b61"},
+}
+TABLE: dict[str, str] = {}          # the active swap table
+CODE_THEMES = ["monokai", "dracula", "github-dark", "one-dark", "nord", "gruvbox-dark", "solarized-dark",
+               "solarized-light", "gruvbox-light", "friendly", "vs"]
+
+
+def apply_theme(name: str, code_theme: str | None = None) -> dict[str, str]:
+    """Swap the palette before the UI modules import it. Returns the swap table (for the CSS)."""
+    global CODE_THEME
+    if code_theme in CODE_THEMES:
+        CODE_THEME = code_theme
+    table = THEMES.get(name) or {}
+    TABLE.update(table)
+    g = globals()
+    for k in ("BG", "BG_ACTIVE", "BG_CHIP", "FG", "FG2", "DIM", "FAINT", "RULE", "ORANGE", "RED", "GREEN", "BORDER"):
+        g[k] = table.get(g[k], g[k])
+    for k, v in CAT_COLORS.items():
+        CAT_COLORS[k] = table.get(v, v)
+    return table
+
+
+def themed_css(css: str, table: dict[str, str]) -> str:
+    return re.sub(r"#[0-9a-fA-F]{6}", lambda m: table.get(m.group(0).lower(), m.group(0)), css) if table else css
+
+
+def highlight(code: str, lang: str) -> Text:
+    """Syntax colours for a code block (Settings › Appearance › Code theme)."""
+    from rich.syntax import Syntax
+    try:
+        t = Syntax(code, lang or "text", theme=CODE_THEME, background_color=BG_CHIP).highlight(code)
+    except Exception:
+        t = Text(code, style=FG2)
+    t.rstrip()
+    return t
 
 
 def tokens(n: float | int | None) -> str:
@@ -134,14 +185,24 @@ _INLINE = re.compile(r"(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))")
 
 def markdown_inline(src: str) -> Text:
     out = Text(style=FG)
-    in_code = False
+    in_code, lang, code = False, "", []
+
+    def flush():
+        for ln in highlight("\n".join(code), lang).split("\n"):
+            out.append("  ")
+            out.append_text(ln)
+            out.append("\n")
+        code.clear()
+
     for raw in src.splitlines():
         line = raw.rstrip()
         if line.strip().startswith("```"):
-            in_code = not in_code
+            if in_code:
+                flush()
+            in_code, lang = not in_code, line.strip()[3:].strip()
             continue
         if in_code:
-            out.append("  " + line + "\n", style=f"{FG2} on {BG_CHIP}")
+            code.append(line)
             continue
         style = FG
         if line.lstrip().startswith("|"):
@@ -167,5 +228,7 @@ def markdown_inline(src: str) -> Text:
             else:
                 out.append(part, style=style)
         out.append("\n")
+    if code:
+        flush()
     out.rstrip()
     return out

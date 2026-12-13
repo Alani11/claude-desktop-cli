@@ -4,7 +4,9 @@ Esc closes · type in Search to filter · Tab/Shift+Tab move · Enter/Space togg
 """
 from __future__ import annotations
 
+import asyncio
 import os
+import re
 from pathlib import Path
 
 from rich.text import Text
@@ -18,7 +20,7 @@ from textual.widgets import Button, Input, OptionList, Select, Static, Switch, T
 from textual.widgets.option_list import Option
 
 from . import REPO_URL, config
-from .fmt import DIM, FAINT, FG, FG2, GREEN, ORANGE, RED
+from .fmt import CODE_THEMES, DIM, FAINT, FG, FG2, GREEN, ORANGE, RED
 
 URLS = {
     "billing": "https://claude.ai/settings/billing",
@@ -29,10 +31,19 @@ URLS = {
     "apps": "https://claude.ai/download",
     "privacy": "https://claude.ai/settings/data-privacy-controls",
     "issues": REPO_URL + "/issues",
+    "profile": "https://claude.ai/settings/general",
+    "claudeai": "https://claude.ai/settings",
 }
 
-SECTIONS = [("setup", "Your setup", "☺"), ("code", "Claude Code", "</>"), ("caps", "Capabilities", "▣"),
-            ("appearance", "Appearance", "◐"), ("account", "Account & usage", "◯"), ("help", "Help", "?")]
+SECTIONS = [("setup", "Your setup", "☺"), ("you", "Your Claude", "✱"), ("code", "Claude Code", "</>"),
+            ("local", "Local models", "⌂"), ("caps", "Capabilities", "▣"), ("appearance", "Appearance", "◐"),
+            ("notify", "Notifications", "◔"), ("wellbeing", "Wellbeing", "❀"), ("account", "Account & usage", "◯"),
+            ("help", "Help", "?")]
+THEMES = [("dark", "Dark"), ("light", "Light"), ("contrast", "High contrast")]
+BREAKS = [("0", "Off"), ("30", "Every 30 min"), ("45", "Every 45 min"), ("60", "Every hour"), ("90", "Every 90 min"),
+          ("120", "Every 2 hours")]
+LIMITS = [("0", "Off"), ("60", "1 hour a day"), ("120", "2 hours"), ("240", "4 hours"), ("360", "6 hours"),
+          ("480", "8 hours")]
 
 MODELS = [("default", "Default (recommended)"), ("opus", "Opus"), ("sonnet", "Sonnet"),
           ("haiku", "Haiku"), ("fable", "Fable"), ("opusplan", "Opus plan · Sonnet build")]
@@ -46,8 +57,9 @@ CLI_SESS = [("auto", "Auto (when the desktop app isn't installed)"), ("on", "Alw
 class Row(Horizontal):
     """One setting: title, badge, description on the left, a control on the right."""
 
-    def __init__(self, title: str, desc: str, control: Widget | None, badge: str = "", section: str = ""):
-        super().__init__(classes="setrow")
+    def __init__(self, title: str, desc: str, control: Widget | None, badge: str = "", section: str = "",
+                 id: str | None = None):
+        super().__init__(classes="setrow", id=id)
         self.title, self.desc, self.control, self.badge, self.section = title, desc, control, badge, section
         self.search = f"{title} {desc} {badge}".lower()
 
@@ -145,6 +157,21 @@ class SettingsScreen(Screen):
         yield Row("Memory folder", "Notes auto memory has saved for each project (~/.claude/projects/*/memory).",
                   _btn("Open", "open-memory"), "", "setup")
 
+        # --------------------------------------------------------- your claude
+        yield Static(Text("Your Claude", style=f"bold {FG}"), classes="sethead", id="h-you")
+        yield Row("What should Claude call you?", "So Claude knows what to call you in dashboard chats.",
+                  Input(value=cfg.get("you_name") or "", id="in-you_name", classes="setinput"), "", "you")
+        yield Row("What best describes your work?", "e.g. backend engineer, student, data scientist.",
+                  Input(value=cfg.get("you_work") or "", id="in-you_work", classes="setinput"), "", "you")
+        yield Row("Personal preferences", "How Claude should respond: tone, length, things to avoid.",
+                  Input(value=cfg.get("you_prefs") or "", id="in-you_prefs", classes="setinput wide"), "", "you")
+        yield Row("Custom instructions", "Extra system prompt added to every chat started from this dashboard "
+                  f"({config.SYSTEM_PROMPT.name}). Unlike CLAUDE.md it doesn't apply to the terminal CLI.",
+                  _btn("Edit", "edit-sysprompt"), "Dashboard", "you")
+        yield Row("claude.ai profile", "Your name and preferences on claude.ai live on Anthropic's servers; "
+                  "apps can't read them. Set them there for claude.ai and the desktop app.",
+                  _btn("Open", "url-profile"), "", "you")
+
         # --------------------------------------------------------- claude code
         yield Static(Text("Claude Code", style=f"bold {FG}"), classes="sethead", id="h-code")
         yield Row("Branch prefix", "Added to the start of every branch name Claude creates.",
@@ -172,6 +199,23 @@ class SettingsScreen(Screen):
         yield Row("Spinner tips", "Show tips while Claude works in the terminal CLI (spinnerTipsEnabled).",
                   Switch(value=s.get("spinnerTipsEnabled", True) is not False, id="sw-tips", disabled=bool(bad)), "", "code")
 
+        # -------------------------------------------------------- local models
+        from . import local_model
+        yield Static(Text("Local models", style=f"bold {FG}"), classes="sethead", id="h-local")
+        yield Row("Run a model on this PC", "Private and offline. Type /local in a chat to pick one; the chat moves "
+                  "over as a copy and /claude brings it back. Works with colibri, LM Studio and Ollama "
+                  "(any server with Anthropic's /v1/messages).", Horizontal(_btn("Choose…", "local-pick"),
+                  _btn("Refresh", "local-refresh"), classes="btnrow"), "", "local")
+        found = local_model._cache[1]
+        yield Row("Found", ", ".join(f"{m.label}{'' if m.running else ' (off)'}" for m in found) if found
+                  else ("Not scanned yet: press Refresh." if not local_model._cache[0] else
+                        "None. Install colibri, LM Studio (load a chat model) or Ollama, or add a server below."),
+                  None, "", "local", id="local-found")
+        eps = cfg.get("local_endpoints") or []
+        yield Row("Custom servers", (", ".join(f"{e.get('name')} ({e.get('base_url')})" for e in eps) or "None.")
+                  + " Any Anthropic-compatible URL: llama.cpp, vLLM, LiteLLM, a box on your network.",
+                  Horizontal(_btn("Add…", "local-add"), _btn("Edit JSON", "edit-appcfg"), classes="btnrow"), "", "local")
+
         # -------------------------------------------------------- capabilities
         yield Static(Text("Capabilities", style=f"bold {FG}"), classes="sethead", id="h-caps")
         on = sum(1 for m in mcp if m.get("status") == "connected")
@@ -195,15 +239,59 @@ class SettingsScreen(Screen):
                   Switch(value=bool(cfg.get("show_right_panel")), id="sw-panel"), "", "appearance")
         yield Row("Terminal CLI sessions", "List chats started with the `claude` command, not only desktop-app chats.",
                   _sel(CLI_SESS, cfg.get("show_cli_sessions") or "auto", "sel-clisess"), "", "appearance")
-        yield Row("Bell when a chat finishes", "Rings the terminal bell when a background chat is done or needs you.",
-                  Switch(value=bool(cfg.get("notify_bell")), id="sw-bell"), "", "appearance")
-        yield Row("Terminal theme", "The colour theme of the interactive CLI.", _btn("Open /theme", "cli-theme"), "", "appearance")
+        yield Row("Theme", "Dashboard colours. Applies on restart.",
+                  Horizontal(_sel(THEMES, cfg.get("theme") or "dark", "sel-theme"), _btn("Restart", "restart"),
+                             classes="btnrow"), "", "appearance")
+        yield Row("Code theme", "Syntax colours for code blocks in chats and the file editor.",
+                  _sel([(t, t) for t in CODE_THEMES], cfg.get("code_theme") or "monokai", "sel-codetheme"), "", "appearance")
+        font = config.terminal_font()
+        if font:
+            yield Row("Terminal font", f"Windows Terminal default font: {font[0]} {font[1]:g}pt. Saved with a backup.",
+                      Horizontal(Input(value=font[0], id="in-fontface", classes="setinput"),
+                                 Input(value=f"{font[1]:g}", id="in-fontsize", classes="setinput tiny"),
+                                 classes="btnrow"), "", "appearance")
+        else:
+            yield Row("Terminal font", "Change the font in your terminal's preferences; this dashboard uses it.",
+                      None, "", "appearance")
+        eds = config.editors()
+        yield Row("Import from another editor", ("Copy colour theme and font from " + ", ".join(eds) + ".") if eds
+                  else "No VS Code, Cursor or Windsurf settings found.",
+                  Horizontal(*[_btn(e, f"import-{i}") for i, e in enumerate(eds)], classes="btnrow") if eds else None,
+                  "", "appearance")
+        yield Row("Terminal CLI theme", "The colour theme of the interactive CLI.", _btn("Open /theme", "cli-theme"), "",
+                  "appearance")
+
+        # ------------------------------------------------------- notifications
+        yield Static(Text("Notifications", style=f"bold {FG}"), classes="sethead", id="h-notify")
+        yield Row("Desktop notifications", "A system notification when a background chat finishes or needs you.",
+                  Horizontal(Switch(value=bool(cfg.get("notify_desktop")), id="sw-desktop"), _btn("Test", "notify-test"),
+                             classes="btnrow"), "", "notify")
+        yield Row("Bell", "Ring the terminal bell for the same events.",
+                  Switch(value=bool(cfg.get("notify_bell")), id="sw-bell"), "", "notify")
+
+        # ----------------------------------------------------------- wellbeing
+        yield Static(Text("Wellbeing", style=f"bold {FG}"), classes="sethead", id="h-wellbeing")
+        yield Row("Break reminders", "A gentle nudge after a stretch of continuous use. Time away resets it.",
+                  _sel(BREAKS, str(cfg.get("break_minutes") or 0), "sel-break"), "", "wellbeing")
+        yield Row("Daily time limit", f"A heads-up once today's use passes it. Today so far: {config.usage_today()} min.",
+                  _sel(LIMITS, str(cfg.get("daily_limit_minutes") or 0), "sel-limit"), "", "wellbeing")
+        yield Row("Quiet hours", "No bells or desktop notifications in these hours, e.g. 22-07. Empty = off.",
+                  Input(value=cfg.get("quiet_hours") or "", placeholder="22-07", id="in-quiet", classes="setinput"),
+                  "", "wellbeing")
+        yield Row("Reflect on claude.ai", "Time limits and reflections for claude.ai itself.",
+                  _btn("Open", "url-claudeai"), "", "wellbeing")
 
         # ------------------------------------------------------------- account
         yield Static(Text("Account & usage", style=f"bold {FG}"), classes="sethead", id="h-account")
-        who = " · ".join(x for x in (acct["name"], acct["email"]) if x) or "Not signed in"
+        who = " · ".join(x for x in (acct["name"], acct["email"]) if x) or "Checking…"
         yield Row(who, f"Plan: {plan}" + (f" · {acct['org']}" if acct["org"] else ""),
-                  Horizontal(_btn("Log in", "cli-login"), _btn("Log out", "cli-logout"), classes="btnrow"), "", "account")
+                  Horizontal(_btn("Refresh", "acct-refresh"), _btn("Log out", "acct-logout"), classes="btnrow"),
+                  "", "account", id="acct-row")
+        prof = cfg.get("profile") or "default"
+        yield Row("Accounts", f"Profile: {prof}. Each account keeps its own login, settings and chats "
+                  "(a separate Claude config folder). Switching restarts the dashboard.",
+                  Horizontal(_btn("Switch…", "acct-switch"), _btn("Log in…", "acct-login"), classes="btnrow"),
+                  "", "account")
         yield Row("Usage", "Live plan limits with reset times are in the right panel.",
                   Horizontal(_btn("Show", "show-usage"), _btn("claude.ai", "url-usage"), classes="btnrow"), "", "account")
         yield Row("Billing", "Invoices and payment method on claude.ai.", _btn("Open", "url-billing"), "", "account")
@@ -229,6 +317,7 @@ class SettingsScreen(Screen):
             self.call_after_refresh(lambda: self._jump(self.start))
         self.query_one("#set-search", Input).focus()
         self.call_after_refresh(lambda: setattr(self, "_loading", False))
+        self._load_account()
 
     # ------------------------------------------------------------- behaviour
     def on_resize(self, ev) -> None:
@@ -284,7 +373,8 @@ class SettingsScreen(Screen):
             return
         v = ev.value
         sid = ev.switch.id
-        app_keys = {"sw-labels": "label_sessions", "sw-panel": "show_right_panel", "sw-bell": "notify_bell"}
+        app_keys = {"sw-labels": "label_sessions", "sw-panel": "show_right_panel", "sw-bell": "notify_bell",
+                    "sw-desktop": "notify_desktop"}
         if sid in app_keys:
             config.set_app(app_keys[sid], v)
             self.notify("Saved", timeout=2)
@@ -315,6 +405,12 @@ class SettingsScreen(Screen):
             self._save("advisorModel", v, "Advisor")
         elif sid == "sel-perm":
             self._save("permissions.defaultMode", None if v == "default" else v, "Default permission mode")
+        elif sid in ("sel-theme", "sel-codetheme", "sel-break", "sel-limit"):
+            key = {"sel-theme": "theme", "sel-codetheme": "code_theme", "sel-break": "break_minutes",
+                   "sel-limit": "daily_limit_minutes"}[sid]
+            config.set_app(key, int(v) if sid in ("sel-break", "sel-limit") else v)
+            getattr(self.app, "apply_app_config", lambda: None)()
+            self.notify("Saved" + (" · press Restart to apply" if key in ("theme", "code_theme") else ""), timeout=3)
         elif sid == "sel-clisess":
             config.set_app("show_cli_sessions", v)
             self.notify("Saved", timeout=2)
@@ -331,6 +427,32 @@ class SettingsScreen(Screen):
             if v != (config.app_config().get("branch_prefix") or ""):
                 config.set_app("branch_prefix", v)
                 self.notify(f"Branch prefix: {v or 'none'} (new chats)", timeout=2)
+        elif inp.id in ("in-you_name", "in-you_work", "in-you_prefs"):
+            key = inp.id[3:]
+            if v != (config.app_config().get(key) or ""):
+                config.set_app(key, v)
+                getattr(self.app, "apply_app_config", lambda: None)()
+                self.notify("Saved (new and resumed chats)", timeout=2)
+        elif inp.id == "in-quiet":
+            if v and not re.fullmatch(r"\s*\d{1,2}\s*-\s*\d{1,2}\s*", v):
+                self.notify("Quiet hours look like 22-07", severity="warning")
+            elif v != (config.app_config().get("quiet_hours") or ""):
+                config.set_app("quiet_hours", v)
+                getattr(self.app, "apply_app_config", lambda: None)()
+                self.notify(f"Quiet hours: {v or 'off'}", timeout=2)
+        elif inp.id in ("in-fontface", "in-fontsize"):
+            face = self.query_one("#in-fontface", Input).value.strip()
+            try:
+                size = float(self.query_one("#in-fontsize", Input).value.strip() or 0)
+            except ValueError:
+                self.notify("Font size must be a number", severity="warning")
+                return
+            if (face, size) != config.terminal_font():
+                try:
+                    config.set_terminal_font(face or None, size or None)
+                    self.notify(f"Windows Terminal font: {face} {size:g}", timeout=3)
+                except Exception as e:
+                    self.notify(f"Not saved: {e}", severity="error", timeout=8)
         elif inp.id == "in-language":
             if v != (config.get_setting("language") or ""):
                 self._save("language", v or None, "Response language")
@@ -362,6 +484,50 @@ class SettingsScreen(Screen):
         elif bid == "open-agents":
             config.AGENTS_DIR.mkdir(parents=True, exist_ok=True)
             app.handle_action(f"open:{config.AGENTS_DIR}")
+        elif bid == "edit-sysprompt":
+            app.push_screen(FileEditor(config.SYSTEM_PROMPT, "Custom instructions (dashboard chats)"),
+                            lambda saved: saved and getattr(app, "apply_app_config", lambda: None)())
+        elif bid == "edit-appcfg":
+            app.push_screen(FileEditor(config.APP_CONFIG, "Dashboard config.json", json_mode=True),
+                            lambda saved: saved and self._reload())
+        elif bid == "local-pick":
+            self.action_close()
+            app.pick_local()
+        elif bid == "local-refresh":
+            self._scan_local()
+        elif bid == "local-add":
+            from .widgets import PromptScreen
+            app.push_screen(PromptScreen("Add a local server", "name  http://host:port  model-id [context]"),
+                            self._add_endpoint)
+        elif bid == "restart":
+            app.exit("restart")
+        elif bid.startswith("import-"):
+            name = config.editors()[int(bid[7:])]
+            try:
+                rep = config.import_editor(name)
+            except Exception as e:
+                rep = [f"✗ Could not read {name} settings: {e}"]
+            from .widgets import TextScreen
+            app.push_screen(TextScreen(f"Imported from {name}", Text("\n".join(rep + [
+                "", "Theme and code colours apply after Restart."]), style=FG)))
+            self._reload()
+        elif bid == "notify-test":
+            from . import extras
+            ok = extras.toast("Claude", "Notifications are working.")
+            self.notify("Sent a test notification." if ok else "No notifier found on this system.", timeout=4)
+        elif bid == "acct-refresh":
+            self._load_account()
+        elif bid == "acct-logout":
+            app.auth_logout()
+        elif bid == "acct-switch":
+            app.switch_account()
+        elif bid == "acct-login":
+            from .widgets import PickerScreen
+            app.push_screen(PickerScreen("Log in with", [
+                ("claudeai", "Claude subscription", "Pro, Max, Team or Enterprise (claude.ai)"),
+                ("console", "Anthropic Console", "API usage billing"),
+                ("sso", "SSO", "Your organisation's single sign-on")], "claudeai"),
+                lambda v: v and app.auth_login(v))
         elif bid.startswith("url-"):
             app.handle_action(f"open:{URLS[bid[4:]]}")
         elif bid.startswith("cli-"):
@@ -376,6 +542,50 @@ class SettingsScreen(Screen):
             app.handle_action("usage:show")
         elif bid == "show-keys":
             app.action_help()
+
+    def _scan_local(self) -> None:
+        from . import local_model
+
+        async def go():
+            row = self.query_one("#local-found", Row)
+            row.query_one(".setrow-desc", Static).update(Text("Scanning…", style=DIM))
+            ms = await asyncio.to_thread(local_model.models, True)
+            txt = ", ".join(f"{m.label}{'' if m.running else ' (off)'}" for m in ms) or \
+                "None. Install colibri, LM Studio (load a chat model) or Ollama, or add a server below."
+            row.query_one(".setrow-desc", Static).update(Text(txt, style=DIM))
+        self.run_worker(go(), group="local-scan", exclusive=True)
+
+    def _add_endpoint(self, line: str | None) -> None:
+        parts = (line or "").split()
+        if len(parts) < 3 or not parts[1].startswith(("http://", "https://")):
+            if line:
+                self.notify("Format: name  http://host:port  model-id  [context tokens]", severity="warning", timeout=8)
+            return
+        ep = {"name": parts[0], "base_url": parts[1], "models": [parts[2]]}
+        if len(parts) > 3 and parts[3].isdigit():
+            ep["context"] = int(parts[3])
+        config.set_app("local_endpoints", (config.app_config().get("local_endpoints") or []) + [ep])
+        from . import local_model
+        local_model._cache = (0.0, [])
+        self.notify(f"Added {parts[0]}. /local lists it now.", timeout=4)
+        self._reload()
+
+    def _load_account(self) -> None:
+        async def go():
+            st = await asyncio.to_thread(config.auth_status)
+            row = self.query_one("#acct-row", Row)
+            if st.get("loggedIn"):
+                title = st.get("email") or "Signed in"
+                plan = (st.get("subscriptionType") or "").capitalize()
+                bits = [f"Plan: {plan}" if plan else "", st.get("orgName") or "",
+                        {"claude.ai": "claude.ai login", "console": "Console (API)", "api_key": "API key"}.get(
+                            st.get("authMethod"), st.get("authMethod") or "")]
+                desc = " · ".join(b for b in bits if b)
+            else:
+                title, desc = "Not signed in", st.get("error") or "Use Log in… below."
+            row.query_one(".setrow-title", Static).update(Text(title, style=FG))
+            row.query_one(".setrow-desc", Static).update(Text(desc, style=DIM))
+        self.run_worker(go(), group="acct", exclusive=True)
 
     def _reload(self) -> None:
         """settings.json was edited by hand: rebuild the rows from the file."""
@@ -411,8 +621,11 @@ class FileEditor(ModalScreen):
         with Vertical(classes="dialog editor"):
             yield Static(Text.assemble((self.title_text, f"bold {FG}"), ("   " + str(self.path), FAINT)),
                          classes="dlg-title")
+            ct = config.app_config().get("code_theme") or "monokai"
             ta = TextArea(self.original, id="editor", soft_wrap=not self.json_mode, show_line_numbers=True,
-                          tab_behavior="indent")
+                          tab_behavior="indent", theme="dracula" if ct == "dracula" else "monokai" if ct == "monokai"
+                          else "github_light" if ct in ("solarized-light", "gruvbox-light", "friendly", "vs")
+                          else "vscode_dark")
             yield ta
             yield Static("", id="editor-status")
             yield Static(Text("Ctrl+S save · Esc close · a backup of the old file is kept as .cdcli-backup",
@@ -468,7 +681,8 @@ class AccountMenu(ModalScreen):
     ITEMS = [("settings", "⚙  Settings", "Ctrl+,  F2"), ("usage", "◔  Usage", ""), ("language", "◍  Language", ""),
              ("help", "?  Help", "F1"), ("feedback", "◌  Send feedback", ""), (None, "", ""),
              ("upgrade", "⇧  Upgrade plan", ""), ("apps", "▭  Get apps and extensions", ""),
-             ("apikeys", "⚿  Get API keys", "↗"), (None, "", ""), ("logout", "⇥  Log out", "")]
+             ("apikeys", "⚿  Get API keys", "↗"), (None, "", ""), ("switch", "⇄  Switch account", ""),
+             ("logout", "⇥  Log out", "")]
 
     def __init__(self, email: str):
         super().__init__()
