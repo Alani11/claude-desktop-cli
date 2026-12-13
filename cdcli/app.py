@@ -329,8 +329,8 @@ class DesktopApp(App):
         self.cmd_meta = {}
         self.action_focus_prompt()
 
-    def _layout(self) -> None:
-        w = self.size.width
+    def _layout(self, width: int | None = None) -> None:
+        w = width or self.size.width
         try:
             self.query_one("#right").display = bool(self.cfg.get("show_right_panel")) and w >= 130
             self.query_one("#sidebar").display = w >= 90
@@ -339,7 +339,7 @@ class DesktopApp(App):
             pass
 
     def on_resize(self, ev) -> None:
-        self._layout()
+        self._layout(ev.size.width)
 
     def action_settings(self, start: str = "setup") -> None:
         if isinstance(self.screen, SettingsScreen):
@@ -467,9 +467,13 @@ class DesktopApp(App):
         if not self.cmd_meta or time.time() - getattr(self, "_meta_at", 0) > 30:
             self._build_cmd_meta()
         names = list(self.cmd_meta)
+        whole = self.query_one("#prompt", Composer).text.strip() == tok[2]
         starts = [n for n in names if n[1:].lower().startswith(q)]
         parts = [n for n in names if n not in starts and q in n.lower()]
-        desc = [n for n in names if n not in starts and n not in parts and q and q in self.cmd_meta[n][0].lower()]
+        # searching descriptions only for a lone command: mid-message, "/tmp" or "/api" is usually a path
+        desc = [n for n in names if whole and n not in starts and n not in parts and q and q in self.cmd_meta[n][0].lower()]
+        if not whole and not starts:
+            parts = [n for n in parts if len(q) >= 3]
         hits = sorted(starts, key=lambda n: (len(n), n)) + sorted(parts) + sorted(desc)
         pop.clear_options()
         if not hits:
@@ -520,6 +524,11 @@ class DesktopApp(App):
         if send and only and (already or name in LOCAL_DESC or name in CONSOLE_CMDS or name in APP_CMDS):
             comp.value = name
             self.submitted(Composer.Submitted(comp, name))
+            return
+        typed = (tok[2] if tok else "").lower()
+        if send and (typed == name.lower() or not name.lower().startswith(typed)):
+            # Enter on a finished word, or on something that isn't a command prefix (a path): just send
+            self.submitted(Composer.Submitted(comp, comp.text))
             return
         self._insert_slash(name)
 
@@ -572,6 +581,10 @@ class DesktopApp(App):
         else:
             tx, branch = None, (None, "no session")
         remote = sources.remote_control_enabled()
+        try:   # keep the skill list warm off the UI thread so "/" opens instantly
+            catalog.scan(active.cwd if active else None)
+        except Exception:
+            pass
         self.call_from_thread(self._apply_local, sessions, err, active, tx, tx_path, tx_err, branch, remote, first)
 
     def _apply_local(self, sessions, err, active, tx, tx_path, tx_err, branch, remote, first):

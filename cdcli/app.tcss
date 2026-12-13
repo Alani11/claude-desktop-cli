@@ -183,6 +183,8 @@ SettingsScreen { background: #1f1f1e; }
 #set-foot { dock: bottom; height: auto; margin-bottom: 1; }
 #set-body { width: 1fr; padding: 1 4 2 4; scrollbar-size-vertical: 1; scrollbar-color: #4a4946; }
 .sethead { margin: 1 0 1 0; text-style: bold; }
+#set-body.narrow { padding: 0 1 1 1; }
+#set-body.narrow .setsel, #set-body.narrow .setinput { width: 24; }
 .setwarn { margin-bottom: 1; }
 .setrow { height: auto; border-bottom: solid #2b2b29; padding: 1 0 1 0; max-width: 120; }
 .setrow-text { width: 1fr; height: auto; padding-right: 2; }

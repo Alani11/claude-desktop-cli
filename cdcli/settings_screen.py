@@ -231,6 +231,11 @@ class SettingsScreen(Screen):
         self.call_after_refresh(lambda: setattr(self, "_loading", False))
 
     # ------------------------------------------------------------- behaviour
+    def on_resize(self, ev) -> None:
+        narrow = self.size.width < 100
+        self.query_one("#set-nav").display = not narrow
+        self.query_one("#set-body").set_class(narrow, "narrow")
+
     def action_close(self) -> None:
         self.app.pop_screen()
         refresh = getattr(self.app, "settings_closed", None)
@@ -374,11 +379,13 @@ class SettingsScreen(Screen):
 
     def _reload(self) -> None:
         """settings.json was edited by hand: rebuild the rows from the file."""
-        body = self.query_one("#set-body", VerticalScroll)
-        self._loading = True
-        body.remove_children()
-        body.mount_all(list(self._rows()))
-        self.call_after_refresh(lambda: setattr(self, "_loading", False))
+        async def go():
+            body = self.query_one("#set-body", VerticalScroll)
+            self._loading = True
+            await body.remove_children()
+            await body.mount_all(list(self._rows()))
+            self.call_after_refresh(lambda: setattr(self, "_loading", False))
+        self.run_worker(go(), exclusive=True, group="reload")
 
 
 class FileEditor(ModalScreen):

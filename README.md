@@ -138,6 +138,15 @@ the previous file is copied to `settings.json.cdcli-backup`, and a file that isn
 Without the desktop app, the sidebar lists your `claude` CLI chats from `~/.claude/projects`
 (Settings → Appearance → *Terminal CLI sessions*).
 
+On macOS, Claude Code keeps its login in the Keychain rather than `~/.claude/.credentials.json`, so the
+**Plan usage** panel may show "unavailable" there. Chat, settings and context are unaffected.
+
+## Roadmap
+
+Desktop-app settings not built yet: *Code theme & font*, *Import from another editor*, *Notifications*,
+*Wellbeing* and *Your Claude*. Status labels are kept in memory, so they reset when you restart.
+Ideas and PRs welcome.
+
 ## FAQ
 
 **Do skills typed mid-message actually run?** The dashboard sends your message as you wrote it. Claude Code
