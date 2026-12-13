@@ -1,0 +1,218 @@
+Screen {
+    background: #1f1f1e;
+    color: #e8e6df;
+    layers: base;
+}
+
+#topbar {
+    height: 1;
+    background: #1f1f1e;
+}
+#tb-left { width: 34; }
+#tb-title { width: 1fr; }
+#tb-right { width: auto; }
+
+#main { height: 1fr; }
+
+/* ---------------- sidebar ---------------- */
+#sidebar {
+    width: 34;
+    background: #1f1f1e;
+    border-right: vkey #33322f;
+    padding: 1 1 0 1;
+}
+#nav { height: auto; margin-bottom: 2; }
+#sessions {
+    height: 1fr;
+    scrollbar-size-vertical: 1;
+    scrollbar-color: #4a4946;
+    scrollbar-background: #1f1f1e;
+    scrollbar-color-hover: #5d5c58;
+}
+#account { height: 2; }
+
+/* ---------------- center ---------------- */
+#center {
+    width: 1fr;
+    align-horizontal: center;
+    padding: 0 2;
+}
+#transcript {
+    height: 1fr;
+    width: 1fr;
+    scrollbar-size-vertical: 1;
+    scrollbar-color: #4a4946;
+    scrollbar-background: #1f1f1e;
+    align-horizontal: center;
+}
+#txinner {
+    height: auto;
+    width: 1fr;
+    max-width: 96;
+    padding: 1 2 1 2;
+}
+.prose { margin-bottom: 1; color: #e8e6df; }
+.note { margin-bottom: 1; text-align: center; }
+.toolrow { margin-bottom: 1; color: #9c9a93; }
+.toolrow:hover { color: #cfcdc6; }
+.userwrap { height: auto; align-horizontal: right; margin-bottom: 1; }
+.bubble {
+    width: auto;
+    max-width: 80%;
+    background: #2e2e2c;
+    padding: 0 2;
+}
+
+#composer {
+    height: auto;
+    min-height: 3;
+    max-width: 100;
+    width: 1fr;
+    border: round #3d3c39;
+    background: #262624;
+    margin-top: 1;
+}
+#plus { width: 3; height: 1; color: #cfcdc6; padding-left: 1; background: #262624; }
+#send { width: 3; height: 1; color: #1f1f1e; background: #d97757; text-align: center; text-style: bold; }
+#prompt {
+    width: 1fr;
+    height: auto;
+    max-height: 12;
+    border: none;
+    padding: 0 1;
+    background: #262624;
+    color: #e8e6df;
+    scrollbar-size-vertical: 1;
+}
+#prompt:focus { border: none; }
+#prompt .text-area--placeholder { color: #6f6d68; }
+#prompt .text-area--cursor { background: #e8e6df; color: #262624; }
+
+/* "/" command & skill suggestions, scrollable like the app */
+#slashpop {
+    display: none;
+    height: auto;
+    max-height: 14;
+    max-width: 100;
+    width: 1fr;
+    background: #262624;
+    border: round #4a4946;
+    border-subtitle-color: #6f6d68;
+    scrollbar-size-vertical: 1;
+    scrollbar-color: #4a4946;
+}
+#slashpop > .option-list--option-highlighted { background: #3a3936; }
+#statusline { height: 1; max-width: 100; width: 1fr; align-horizontal: center; }
+.chip { width: auto; height: 1; padding: 0 1; margin-right: 1; background: #1f1f1e; }
+.chip:hover { background: #2e2e2c; }
+
+#live { height: auto; width: 1fr; max-width: 96; padding: 0 2 1 2; }
+
+/* permission prompt card */
+.permcard {
+    height: auto;
+    border: round #d97757;
+    background: #262624;
+    padding: 0 1;
+    margin-bottom: 1;
+}
+.perm-detail { background: #2b2b29; padding: 0 1; margin: 1 0 0 0; }
+.perm-q { margin-top: 1; }
+.perm-btns { height: auto; margin-top: 1; }
+.perm-btns Button { margin-right: 1; min-width: 10; height: 3; }
+Button.allow { background: #d97757; color: #1f1f1e; }
+Button.always { background: #3a3936; color: #e8e6df; }
+Button.deny { background: #3a3936; color: #e8e6df; }
+Button.opt { background: #3a3936; color: #e8e6df; }
+Button:focus { text-style: bold reverse; }
+
+/* modal dialogs */
+PickerScreen, NewChatScreen { align: center middle; background: #00000080; }
+.dialog {
+    width: 72;
+    max-height: 80%;
+    height: auto;
+    background: #262624;
+    border: round #4a4946;
+    padding: 1 2;
+}
+.dlg-title { margin-bottom: 1; }
+.dlg-sub { margin-top: 1; }
+.dlg-hint { margin-top: 1; }
+.dialog OptionList { height: auto; max-height: 20; background: #262624; border: none; }
+.dialog Input { background: #1f1f1e; border: tall #4a4946; }
+#folder-err { height: auto; }
+
+/* ---------------- right panel ---------------- */
+#right {
+    width: 44;
+    border-left: vkey #33322f;
+    padding: 1 2 0 2;
+    scrollbar-size-vertical: 1;
+    scrollbar-color: #4a4946;
+    scrollbar-background: #1f1f1e;
+}
+.section {
+    border-bottom: solid #33322f;
+    padding-bottom: 1;
+    margin-bottom: 1;
+}
+.section.last { border-bottom: none; }
+
+Toast { background: #2e2e2c; color: #e8e6df; }
+
+#attachbar { height: auto; max-width: 100; width: 1fr; margin-top: 1; display: none; }
+.dialog.wide { width: 110; height: 85%; }
+.textbody { height: 1fr; background: #1f1f1e; padding: 0 1; }
+#plus:hover { background: #3a3936; }
+.thinking { border-left: outer #3d3c39; padding-left: 1; }
+#account:hover { background: #262624; }
+
+/* ---------------- settings (mirrors the desktop app's Settings window) ---------------- */
+SettingsScreen { background: #1f1f1e; }
+#set-top { height: 1; background: #1f1f1e; border-bottom: solid #33322f; height: 2; }
+#set-title { width: 1fr; padding-left: 1; }
+#set-close { width: auto; }
+#set-main { height: 1fr; }
+#set-nav { width: 32; padding: 1 1 0 1; border-right: vkey #33322f; }
+#set-search { background: #262624; border: tall #33322f; margin-bottom: 1; }
+#set-search:focus { border: tall #d97757; }
+#set-sections { height: auto; background: #1f1f1e; border: none; }
+#set-foot { padding: 0 1; }
+#set-sections > .option-list--option-highlighted { background: #2e2e2c; }
+#set-foot { dock: bottom; height: auto; margin-bottom: 1; }
+#set-body { width: 1fr; padding: 1 4 2 4; scrollbar-size-vertical: 1; scrollbar-color: #4a4946; }
+.sethead { margin: 1 0 1 0; text-style: bold; }
+.setwarn { margin-bottom: 1; }
+.setrow { height: auto; border-bottom: solid #2b2b29; padding: 1 0 1 0; max-width: 120; }
+.setrow-text { width: 1fr; height: auto; padding-right: 2; }
+.setrow-title { height: auto; }
+.setrow-desc { height: auto; }
+.setrow Switch { width: auto; height: auto; border: none; background: #1f1f1e; padding: 0; }
+.setrow Switch:focus { border: none; background-tint: #ffffff 6%; }
+.setrow Switch > .switch--slider { color: #4a4946; background: #33322f; }
+.setrow Switch.-on > .switch--slider { color: #3d84f0; background: #2a3f61; }
+.setbtn { min-width: 8; height: 3; background: #2e2e2c; color: #e8e6df; border: tall #3a3936; margin-left: 1; }
+.setbtn:hover { background: #3a3936; }
+.btnrow { width: auto; height: auto; }
+.setsel { width: 34; }
+.setinput { width: 34; background: #262624; border: tall #33322f; }
+.setinput:focus { border: tall #d97757; }
+.segs { width: auto; height: auto; background: #262624; }
+.seg { min-width: 10; height: 3; background: #262624; color: #cfcdc6; border: none; }
+.seg.-on { background: #3a3936; color: #e8e6df; text-style: bold; }
+
+/* file editor */
+FileEditor, AccountMenu { background: #00000080; }
+FileEditor { align: center middle; }
+.dialog.editor { width: 90%; height: 90%; max-height: 90%; }
+#editor { height: 1fr; background: #1f1f1e; border: tall #33322f; }
+#editor-status { height: 1; }
+
+/* account menu: anchored bottom-left above your name, like the desktop app */
+AccountMenu { align: left bottom; }
+#acct-menu { width: 44; height: auto; background: #2b2b29; border: round #4a4946; padding: 0 1; margin: 0 0 2 1; }
+.acct-email { padding: 1 1 0 1; }
+#acct-list { height: auto; background: #2b2b29; border: none; }
+#acct-list > .option-list--option-highlighted { background: #3a3936; }
+TextScreen { align: center middle; background: #00000080; }

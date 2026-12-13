@@ -1,0 +1,11 @@
+{
+  "model": "opus",
+  "outputStyle": "Explanatory",
+  "autoMemoryEnabled": true,
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "allow": [
+      "Bash(npm test *)"
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claude-desktop-cli"
+version = "1.0.0"
+description = "The Claude desktop app's Code tab in your terminal: chats, settings, skills, connectors, context and plan usage."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = ["textual>=8.2,<9"]
+keywords = ["claude", "claude-code", "anthropic", "tui", "terminal", "textual", "ai", "dashboard"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development",
+]
+
+[project.urls]
+Homepage = "https://github.com/Alani11/claude-desktop-cli"
+Issues = "https://github.com/Alani11/claude-desktop-cli/issues"
+
+[project.scripts]
+claude-desktop-cli = "cdcli.__main__:main"
+cdcli = "cdcli.__main__:main"
+
+[tool.setuptools]
+packages = ["cdcli"]
+
+[tool.setuptools.package-data]
+cdcli = ["app.tcss", "demo/**/*", "demo/**/.keep"]

@@ -1,0 +1,495 @@
+"""Settings, like the desktop app's: every row reads and writes the real file.
+
+Esc closes · type in Search to filter · Tab/Shift+Tab move · Enter/Space toggle.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from rich.text import Text
+from textual import on
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen, Screen
+from textual.widget import Widget
+from textual.widgets import Button, Input, OptionList, Select, Static, Switch, TextArea
+from textual.widgets.option_list import Option
+
+from . import REPO_URL, config
+from .fmt import DIM, FAINT, FG, FG2, GREEN, ORANGE, RED
+
+URLS = {
+    "billing": "https://claude.ai/settings/billing",
+    "upgrade": "https://claude.ai/upgrade",
+    "usage": "https://claude.ai/settings/usage",
+    "apikeys": "https://console.anthropic.com/settings/keys",
+    "docs": "https://code.claude.com/docs",
+    "apps": "https://claude.ai/download",
+    "privacy": "https://claude.ai/settings/data-privacy-controls",
+    "issues": REPO_URL + "/issues",
+}
+
+SECTIONS = [("setup", "Your setup", "☺"), ("code", "Claude Code", "</>"), ("caps", "Capabilities", "▣"),
+            ("appearance", "Appearance", "◐"), ("account", "Account & usage", "◯"), ("help", "Help", "?")]
+
+MODELS = [("default", "Default (recommended)"), ("opus", "Opus"), ("sonnet", "Sonnet"),
+          ("haiku", "Haiku"), ("fable", "Fable"), ("opusplan", "Opus plan · Sonnet build")]
+ADVISORS = [("", "Off"), ("fable", "Fable"), ("opus", "Opus"), ("sonnet", "Sonnet")]
+PERMS = [("default", "Ask permissions"), ("acceptEdits", "Accept edits"), ("plan", "Plan mode"),
+         ("auto", "Auto mode"), ("bypassPermissions", "Bypass permissions")]
+VIEWS = [("normal", "Normal"), ("focus", "Focus"), ("thinking", "Thinking"), ("verbose", "Verbose")]
+CLI_SESS = [("auto", "Auto (when the desktop app isn't installed)"), ("on", "Always show"), ("off", "Never")]
+
+
+class Row(Horizontal):
+    """One setting: title, badge, description on the left, a control on the right."""
+
+    def __init__(self, title: str, desc: str, control: Widget | None, badge: str = "", section: str = ""):
+        super().__init__(classes="setrow")
+        self.title, self.desc, self.control, self.badge, self.section = title, desc, control, badge, section
+        self.search = f"{title} {desc} {badge}".lower()
+
+    def compose(self) -> ComposeResult:
+        t = Text(self.title, style=FG)
+        if self.badge:
+            t.append("  ")
+            t.append(f" {self.badge} ", style=f"{DIM} on #33322f")
+        with Vertical(classes="setrow-text"):
+            yield Static(t, classes="setrow-title")
+            if self.desc:
+                yield Static(Text(self.desc, style=DIM), classes="setrow-desc")
+        if self.control is not None:
+            yield self.control
+
+
+def _btn(label: str, bid: str) -> Button:
+    return Button(label, id=bid, classes="setbtn")
+
+
+def _sel(options: list[tuple[str, str]], value, sid: str) -> Select:
+    vals = [v for v, _ in options]
+    opts = [(label, v if v != "" else "__off__") for v, label in options]
+    cur = value if value in vals else (value if value else None)
+    if cur == "":
+        cur = "__off__"
+    if cur is not None and cur not in [o[1] for o in opts]:
+        opts.insert(0, (str(cur), cur))
+    return Select(opts, value=cur if cur is not None else Select.BLANK, allow_blank=cur is None,
+                  id=sid, classes="setsel", compact=True)
+
+
+class SettingsScreen(Screen):
+    BINDINGS = [Binding("escape", "close", "Close", priority=True),
+                Binding("ctrl+f", "focus_search", "Search", show=False)]
+
+    def __init__(self, cwd: str | None = None, start: str = "setup"):
+        super().__init__()
+        self.cwd = cwd if cwd and os.path.isdir(cwd) else None
+        self.start = start
+        self._loading = True
+
+    # --------------------------------------------------------------- layout
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="set-top"):
+            yield Static(Text(" Settings", style=f"bold {FG}"), id="set-title")
+            yield Static(Text("Esc close  ✕ ", style=DIM), id="set-close")
+        with Horizontal(id="set-main"):
+            with Vertical(id="set-nav"):
+                yield Input(placeholder="⌕  Search", id="set-search")
+                nav = OptionList(id="set-sections")
+                for key, label, icon in SECTIONS:
+                    nav.add_option(Option(Text.assemble((f" {icon:<3} ", DIM), (label, FG)), id=key))
+                yield nav
+                yield Static(Text("Changes save instantly to the real files. A backup of each is kept "
+                                  "as .cdcli-backup.", style=FAINT), id="set-foot")
+            with VerticalScroll(id="set-body"):
+                yield from self._rows()
+
+    def _rows(self):
+        app = self.app
+        cfg = config.app_config()
+        try:
+            s = config.read_json(config.USER_SETTINGS)
+            bad = None
+        except config.ConfigError as e:
+            s, bad = {}, str(e)
+        acct = config.account()
+        ident = getattr(app, "ident", None)
+        plan = ((ident.plan if ident else "") or "").capitalize() or "unknown"
+        n_skills = len(getattr(app, "skills", None) or []) or len(__import__("cdcli.catalog", fromlist=["x"]).scan(self.cwd))
+        mcp = getattr(app, "mcp", None) or []
+
+        # ---------------------------------------------------------- your setup
+        yield Static(Text("Your setup", style=f"bold {FG}"), classes="sethead", id="h-setup")
+        if bad:
+            yield Static(Text(f"⚠ {bad}. Toggles below are disabled until it is fixed — use Edit.", style=RED),
+                         classes="setwarn")
+        yield Row("Personal instructions", "Applies to all your projects (~/.claude/CLAUDE.md).",
+                  _btn("Edit", "edit-user-md"), "Local only", "setup")
+        yield Row("Auto memory", "Claude saves and uses notes between chats. Applies to every project and the terminal.",
+                  Switch(value=s.get("autoMemoryEnabled", True) is not False, id="sw-automem", disabled=bool(bad)),
+                  "Local only", "setup")
+        styles = config.output_styles(self.cwd)
+        yield Row("Output style", "How Claude structures its responses in new Code sessions.",
+                  _sel([(n, n) for n, _ in styles], s.get("outputStyle") or "Default", "sel-style"), "", "setup")
+        yield Row("settings.json", "Your Claude Code settings on this computer: permissions, environment variables, "
+                  "hooks and output style. The terminal uses them too.", _btn("Edit", "edit-settings"), "Local only", "setup")
+        if self.cwd:
+            short = os.path.basename(self.cwd.rstrip("\\/")) or self.cwd
+            yield Row("Project instructions", f"CLAUDE.md for this chat's folder ({short}). Shared with your team via git.",
+                      _btn("Edit", "edit-proj-md"), "Project", "setup")
+            yield Row("Project settings", f".claude/settings.json in {short}.", _btn("Edit", "edit-proj-settings"),
+                      "Project", "setup")
+        yield Row("Memory folder", "Notes auto memory has saved for each project (~/.claude/projects/*/memory).",
+                  _btn("Open", "open-memory"), "", "setup")
+
+        # --------------------------------------------------------- claude code
+        yield Static(Text("Claude Code", style=f"bold {FG}"), classes="sethead", id="h-code")
+        yield Row("Branch prefix", "Added to the start of every branch name Claude creates.",
+                  Input(value=cfg.get("branch_prefix") or "", id="in-branch", classes="setinput"), "", "code")
+        yield Row("Label sessions by status", "Mark chats in the sidebar as working, needs you, ready for review or done. "
+                  "Runs locally: no plan usage.", Switch(value=bool(cfg.get("label_sessions")), id="sw-labels"), "", "code")
+        yield Row("Default transcript view", "How much detail chats show. Focus hides tool calls, Thinking adds "
+                  "Claude's reasoning, Verbose expands every tool call. Ctrl+Y cycles it.",
+                  Horizontal(*[Button(l, id=f"view-{v}", classes="seg" + (" -on" if cfg.get("transcript_view") == v else ""))
+                               for v, l in VIEWS], classes="segs"), "", "code")
+        yield Row("Default model", "Used by new chats and the terminal CLI (settings.json → model).",
+                  _sel(MODELS, s.get("model") or "default", "sel-model"), "", "code")
+        yield Row("Extended thinking", "Let Claude think before answering (alwaysThinkingEnabled).",
+                  Switch(value=s.get("alwaysThinkingEnabled", True) is not False, id="sw-thinking", disabled=bool(bad)), "", "code")
+        yield Row("Advisor", "A stronger model reviews Claude's work at key moments (advisorModel).",
+                  _sel(ADVISORS, s.get("advisorModel") or "", "sel-advisor"), "", "code")
+        yield Row("Default permission mode", "What Claude may do without asking (permissions.defaultMode).",
+                  _sel(PERMS, (s.get("permissions") or {}).get("defaultMode") or "default", "sel-perm"), "", "code")
+        yield Row("Response language", "Claude replies in this language, e.g. english, japanese. Empty = automatic.",
+                  Input(value=s.get("language") or "", id="in-language", classes="setinput"), "", "code")
+        yield Row("Auto-compact", "Summarise old messages when the context fills up (autoCompactEnabled).",
+                  Switch(value=s.get("autoCompactEnabled", True) is not False, id="sw-compact", disabled=bool(bad)), "", "code")
+        yield Row("Fast mode", "Faster output on models that support it (fastMode).",
+                  Switch(value=bool(s.get("fastMode")), id="sw-fast", disabled=bool(bad)), "", "code")
+        yield Row("Spinner tips", "Show tips while Claude works in the terminal CLI (spinnerTipsEnabled).",
+                  Switch(value=s.get("spinnerTipsEnabled", True) is not False, id="sw-tips", disabled=bool(bad)), "", "code")
+
+        # -------------------------------------------------------- capabilities
+        yield Static(Text("Capabilities", style=f"bold {FG}"), classes="sethead", id="h-caps")
+        on = sum(1 for m in mcp if m.get("status") == "connected")
+        yield Row("Connectors", f"MCP servers and claude.ai connectors. {on} connected of {len(mcp)} in this chat."
+                  if mcp else "MCP servers and claude.ai connectors (shown once a chat is open).",
+                  Horizontal(_btn("Show", "caps-mcp"), _btn("Manage in CLI", "cli-mcp"), classes="btnrow"), "", "caps")
+        yield Row("Skills", f"{n_skills} skills and commands. Type / in the message box to use them.",
+                  _btn("Browse", "caps-skills"), "", "caps")
+        yield Row("Plugins", f"{len((s.get('enabledPlugins') or {}))} enabled. Install, update or remove plugins.",
+                  _btn("Open /plugin", "cli-plugin"), "", "caps")
+        yield Row("Hooks", f"{sum(len(v) for v in (s.get('hooks') or {}).values())} hook groups in settings.json.",
+                  Horizontal(_btn("Edit JSON", "edit-settings-hooks"), _btn("Open /hooks", "cli-hooks"), classes="btnrow"), "", "caps")
+        agents = sorted(p.stem for p in config.AGENTS_DIR.glob("*.md")) if config.AGENTS_DIR.is_dir() else []
+        yield Row("Custom agents", (", ".join(agents[:6]) + (" …" if len(agents) > 6 else "")) if agents
+                  else "None yet. Agents are .md files in ~/.claude/agents.",
+                  Horizontal(_btn("Open folder", "open-agents"), _btn("Open /agents", "cli-agents"), classes="btnrow"), "", "caps")
+
+        # ---------------------------------------------------------- appearance
+        yield Static(Text("Appearance", style=f"bold {FG}"), classes="sethead", id="h-appearance")
+        yield Row("Right panel", "Environment, changes, context, connectors and usage beside the chat. Ctrl+B toggles it.",
+                  Switch(value=bool(cfg.get("show_right_panel")), id="sw-panel"), "", "appearance")
+        yield Row("Terminal CLI sessions", "List chats started with the `claude` command, not only desktop-app chats.",
+                  _sel(CLI_SESS, cfg.get("show_cli_sessions") or "auto", "sel-clisess"), "", "appearance")
+        yield Row("Bell when a chat finishes", "Rings the terminal bell when a background chat is done or needs you.",
+                  Switch(value=bool(cfg.get("notify_bell")), id="sw-bell"), "", "appearance")
+        yield Row("Terminal theme", "The colour theme of the interactive CLI.", _btn("Open /theme", "cli-theme"), "", "appearance")
+
+        # ------------------------------------------------------------- account
+        yield Static(Text("Account & usage", style=f"bold {FG}"), classes="sethead", id="h-account")
+        who = " · ".join(x for x in (acct["name"], acct["email"]) if x) or "Not signed in"
+        yield Row(who, f"Plan: {plan}" + (f" · {acct['org']}" if acct["org"] else ""),
+                  Horizontal(_btn("Log in", "cli-login"), _btn("Log out", "cli-logout"), classes="btnrow"), "", "account")
+        yield Row("Usage", "Live plan limits with reset times are in the right panel.",
+                  Horizontal(_btn("Show", "show-usage"), _btn("claude.ai", "url-usage"), classes="btnrow"), "", "account")
+        yield Row("Billing", "Invoices and payment method on claude.ai.", _btn("Open", "url-billing"), "", "account")
+        yield Row("Upgrade plan", "More usage and the newest models.", _btn("Open", "url-upgrade"), "", "account")
+        yield Row("API keys", "Keys for the Claude API (console.anthropic.com).", _btn("Open", "url-apikeys"), "", "account")
+        yield Row("Privacy", "Data and privacy controls on claude.ai.", _btn("Open", "url-privacy"), "", "account")
+        yield Row("Get apps and extensions", "Desktop, mobile and browser apps.", _btn("Open", "url-apps"), "", "account")
+
+        # ---------------------------------------------------------------- help
+        yield Static(Text("Help", style=f"bold {FG}"), classes="sethead", id="h-help")
+        yield Row("Keyboard shortcuts", "Every key and command in this dashboard.", _btn("Show", "show-keys"), "", "help")
+        yield Row("Claude Code docs", "code.claude.com/docs", _btn("Open", "url-docs"), "", "help")
+        yield Row("Doctor", "Check your Claude Code install.", _btn("Run /doctor", "cli-doctor"), "", "help")
+        yield Row("Send feedback", "Report a bug or ask for a feature on GitHub.", _btn("Open", "url-issues"), "", "help")
+        from . import __version__
+        yield Row("About", f"claude-desktop-cli {__version__} · unofficial, not made by Anthropic.", None, "", "help")
+
+    def on_mount(self) -> None:
+        nav = self.query_one("#set-sections", OptionList)
+        keys = [k for k, _, _ in SECTIONS]
+        nav.highlighted = keys.index(self.start) if self.start in keys else 0
+        if self.start != "setup":
+            self.call_after_refresh(lambda: self._jump(self.start))
+        self.query_one("#set-search", Input).focus()
+        self.call_after_refresh(lambda: setattr(self, "_loading", False))
+
+    # ------------------------------------------------------------- behaviour
+    def action_close(self) -> None:
+        self.app.pop_screen()
+        refresh = getattr(self.app, "settings_closed", None)
+        if refresh:
+            refresh()
+
+    def action_focus_search(self) -> None:
+        self.query_one("#set-search", Input).focus()
+
+    def _jump(self, key: str) -> None:
+        try:
+            self.query_one(f"#h-{key}").scroll_visible(top=True, animate=False)
+        except Exception:
+            pass
+
+    @on(OptionList.OptionHighlighted, "#set-sections")
+    @on(OptionList.OptionSelected, "#set-sections")
+    def _nav(self, ev) -> None:
+        if not self._loading:
+            self._jump(ev.option.id or "setup")
+
+    @on(Input.Changed, "#set-search")
+    def _filter(self, ev: Input.Changed) -> None:
+        q = ev.value.strip().lower()
+        shown: set[str] = set()
+        for r in self.query(Row):
+            r.display = not q or all(w in r.search for w in q.split())
+            if r.display:
+                shown.add(r.section)
+        for key, _, _ in SECTIONS:
+            self.query_one(f"#h-{key}").display = not q or key in shown
+
+    def _save(self, key: str, value, label: str) -> None:
+        if self._loading:
+            return
+        try:
+            config.set_setting(key, value)
+        except Exception as e:
+            self.notify(f"Not saved: {e}", severity="error", timeout=8)
+            return
+        self.notify(f"{label} saved", timeout=2)
+
+    @on(Switch.Changed)
+    def _switch(self, ev: Switch.Changed) -> None:
+        if self._loading:
+            return
+        v = ev.value
+        sid = ev.switch.id
+        app_keys = {"sw-labels": "label_sessions", "sw-panel": "show_right_panel", "sw-bell": "notify_bell"}
+        if sid in app_keys:
+            config.set_app(app_keys[sid], v)
+            self.notify("Saved", timeout=2)
+            hook = getattr(self.app, "apply_app_config", None)
+            if hook:
+                hook()
+            return
+        mapping = {"sw-automem": ("autoMemoryEnabled", "Auto memory"),
+                   "sw-thinking": ("alwaysThinkingEnabled", "Extended thinking"),
+                   "sw-compact": ("autoCompactEnabled", "Auto-compact"),
+                   "sw-fast": ("fastMode", "Fast mode"),
+                   "sw-tips": ("spinnerTipsEnabled", "Spinner tips")}
+        if sid in mapping:
+            key, label = mapping[sid]
+            self._save(key, bool(v), f"{label} {'on' if v else 'off'}")
+
+    @on(Select.Changed)
+    def _select(self, ev: Select.Changed) -> None:
+        if self._loading or ev.value is Select.BLANK:
+            return
+        v = None if ev.value == "__off__" else ev.value
+        sid = ev.select.id
+        if sid == "sel-style":
+            self._save("outputStyle", None if v == "Default" else v, "Output style")
+        elif sid == "sel-model":
+            self._save("model", None if v == "default" else v, "Default model")
+        elif sid == "sel-advisor":
+            self._save("advisorModel", v, "Advisor")
+        elif sid == "sel-perm":
+            self._save("permissions.defaultMode", None if v == "default" else v, "Default permission mode")
+        elif sid == "sel-clisess":
+            config.set_app("show_cli_sessions", v)
+            self.notify("Saved", timeout=2)
+            hook = getattr(self.app, "apply_app_config", None)
+            if hook:
+                hook(reload_sessions=True)
+
+    @on(Input.Submitted, ".setinput")
+    @on(Input.Blurred, ".setinput")
+    def _input(self, ev) -> None:
+        inp = ev.input if hasattr(ev, "input") else ev.control
+        v = inp.value.strip()
+        if inp.id == "in-branch":
+            if v != (config.app_config().get("branch_prefix") or ""):
+                config.set_app("branch_prefix", v)
+                self.notify(f"Branch prefix: {v or 'none'} (new chats)", timeout=2)
+        elif inp.id == "in-language":
+            if v != (config.get_setting("language") or ""):
+                self._save("language", v or None, "Response language")
+
+    def on_button_pressed(self, ev: Button.Pressed) -> None:
+        ev.stop()
+        bid = ev.button.id or ""
+        app = self.app
+        if bid.startswith("view-"):
+            v = bid[5:]
+            config.set_app("transcript_view", v)
+            for b in self.query(".seg"):
+                b.set_class(b.id == bid, "-on")
+            hook = getattr(app, "apply_app_config", None)
+            if hook:
+                hook(rerender=True)
+            self.notify(f"Transcript view: {v.capitalize()}", timeout=2)
+        elif bid == "edit-user-md":
+            app.push_screen(FileEditor(config.USER_MEMORY, "Personal instructions"))
+        elif bid in ("edit-settings", "edit-settings-hooks"):
+            app.push_screen(FileEditor(config.USER_SETTINGS, "settings.json", json_mode=True),
+                            lambda saved: saved and self._reload())
+        elif bid == "edit-proj-md" and self.cwd:
+            app.push_screen(FileEditor(config.project_memory(self.cwd), "Project instructions"))
+        elif bid == "edit-proj-settings" and self.cwd:
+            app.push_screen(FileEditor(config.project_settings(self.cwd), "Project settings.json", json_mode=True))
+        elif bid == "open-memory":
+            app.handle_action(f"open:{config.CLAUDE_DIR / 'projects'}")
+        elif bid == "open-agents":
+            config.AGENTS_DIR.mkdir(parents=True, exist_ok=True)
+            app.handle_action(f"open:{config.AGENTS_DIR}")
+        elif bid.startswith("url-"):
+            app.handle_action(f"open:{URLS[bid[4:]]}")
+        elif bid.startswith("cli-"):
+            app.action_terminal("/" + bid[4:])
+        elif bid == "caps-skills":
+            app.action_skills()
+        elif bid == "caps-mcp":
+            self.action_close()
+            app.handle_action("mcp:show")
+        elif bid == "show-usage":
+            self.action_close()
+            app.handle_action("usage:show")
+        elif bid == "show-keys":
+            app.action_help()
+
+    def _reload(self) -> None:
+        """settings.json was edited by hand: rebuild the rows from the file."""
+        body = self.query_one("#set-body", VerticalScroll)
+        self._loading = True
+        body.remove_children()
+        body.mount_all(list(self._rows()))
+        self.call_after_refresh(lambda: setattr(self, "_loading", False))
+
+
+class FileEditor(ModalScreen):
+    """Edit a text/JSON file in place. Ctrl+S saves (validated, backed up), Esc closes."""
+
+    BINDINGS = [Binding("ctrl+s", "save", "Save", priority=True),
+                Binding("escape", "close", "Close", priority=True)]
+
+    def __init__(self, path: Path, title: str, json_mode: bool = False):
+        super().__init__()
+        self.path, self.title_text, self.json_mode = Path(path), title, json_mode
+        try:
+            self.original = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            self.original = "{\n}\n" if json_mode else ""
+        except Exception as e:
+            self.original = ""
+            self.load_err = str(e)
+        self.saved = False
+        self._warned = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog editor"):
+            yield Static(Text.assemble((self.title_text, f"bold {FG}"), ("   " + str(self.path), FAINT)),
+                         classes="dlg-title")
+            ta = TextArea(self.original, id="editor", soft_wrap=not self.json_mode, show_line_numbers=True,
+                          tab_behavior="indent")
+            yield ta
+            yield Static("", id="editor-status")
+            yield Static(Text("Ctrl+S save · Esc close · a backup of the old file is kept as .cdcli-backup",
+                              style=FAINT), classes="dlg-hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#editor", TextArea).focus()
+        if not self.path.exists():
+            self._status(Text("New file: it is created when you save.", style=DIM))
+
+    def _status(self, t: Text) -> None:
+        self.query_one("#editor-status", Static).update(t)
+
+    @on(TextArea.Changed, "#editor")
+    def _changed(self) -> None:
+        self._warned = False
+        if self.json_mode:
+            import json
+            try:
+                json.loads(self.query_one("#editor", TextArea).text or "{}")
+                self._status(Text("✓ valid JSON", style=GREEN))
+            except json.JSONDecodeError as e:
+                self._status(Text(f"✗ line {e.lineno}, column {e.colno}: {e.msg}", style=ORANGE))
+
+    def action_save(self) -> None:
+        text = self.query_one("#editor", TextArea).text
+        try:
+            if self.json_mode:
+                config.write_json_text(self.path, text)
+            else:
+                config.write_text_safe(self.path, text if text.endswith("\n") or not text else text + "\n")
+        except Exception as e:
+            self._status(Text(str(e), style=RED))
+            return
+        self.original = text
+        self.saved = True
+        self._status(Text(f"✓ Saved {self.path.name}", style=GREEN))
+        self.notify(f"Saved {self.path.name}", timeout=2)
+
+    def action_close(self) -> None:
+        text = self.query_one("#editor", TextArea).text
+        if text != self.original and not self._warned:
+            self._warned = True
+            self._status(Text("Unsaved changes: Ctrl+S to save, Esc again to discard.", style=ORANGE))
+            return
+        self.dismiss(self.saved)
+
+
+class AccountMenu(ModalScreen):
+    """The menu behind your name in the sidebar, as in the desktop app."""
+
+    BINDINGS = [Binding("escape", "dismiss(None)", "Close")]
+    ITEMS = [("settings", "⚙  Settings", "Ctrl+,  F2"), ("usage", "◔  Usage", ""), ("language", "◍  Language", ""),
+             ("help", "?  Help", "F1"), ("feedback", "◌  Send feedback", ""), (None, "", ""),
+             ("upgrade", "⇧  Upgrade plan", ""), ("apps", "▭  Get apps and extensions", ""),
+             ("apikeys", "⚿  Get API keys", "↗"), (None, "", ""), ("logout", "⇥  Log out", "")]
+
+    def __init__(self, email: str):
+        super().__init__()
+        self.email = email
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="acct-menu"):
+            if self.email:
+                yield Static(Text(self.email, style=DIM), classes="acct-email")
+            ol = OptionList(id="acct-list")
+            for key, label, hint in self.ITEMS:
+                if key is None:
+                    ol.add_option(None)
+                    continue
+                t = Text(label, style=FG)
+                if hint:
+                    pad = max(1, 34 - len(label) - len(hint))
+                    t.append(" " * pad + hint, style=FAINT)
+                ol.add_option(Option(t, id=key))
+            yield ol
+
+    def on_mount(self) -> None:
+        self.query_one(OptionList).focus()
+
+    @on(OptionList.OptionSelected)
+    def chosen(self, ev: OptionList.OptionSelected) -> None:
+        self.dismiss(ev.option.id)
+
+    def on_click(self, ev) -> None:
+        if ev.widget is self:
+            self.dismiss(None)
