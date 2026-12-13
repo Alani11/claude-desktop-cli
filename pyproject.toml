@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "claude-desktop-cli"
 version = "1.0.0"
-description = "The Claude desktop app's Code tab in your terminal: chats, settings, skills, connectors, context and plan usage."
+description = "A terminal dashboard for Claude Code: chats, settings, skills, connectors, context, plan usage and local AI models."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
