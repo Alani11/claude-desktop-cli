@@ -136,26 +136,57 @@ class PickerScreen(ModalScreen):
         self.options = options       # (value, label, description)
         self.current = current
 
+    SEARCH_FROM = 12     # longer lists get a search box
+
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Static(Text(self.title_text, style=f"bold {FG}"), classes="dlg-title")
-            ol = OptionList(id="picker")
-            for value, label, desc in self.options:
-                t = Text()
-                t.append("✓ " if value == self.current else "  ", style=ORANGE)
-                t.append(label, style=FG)
-                if desc:
-                    t.append("\n    " + desc, style=DIM)
-                ol.add_option(Option(t, id=value))
-            yield ol
-            yield Static(Text("↑/↓ choose · Enter select · Esc cancel", style=FAINT), classes="dlg-hint")
+            if len(self.options) > self.SEARCH_FROM:
+                yield Input(placeholder=f"⌕  Search {len(self.options)}", id="picker-search")
+            yield OptionList(id="picker")
+            yield Static(Text("Type to search · ↑/↓ choose · Enter select · Esc cancel" if
+                              len(self.options) > self.SEARCH_FROM else "↑/↓ choose · Enter select · Esc cancel",
+                              style=FAINT), classes="dlg-hint")
+
+    def _fill(self, q: str = "") -> None:
+        ol = self.query_one(OptionList)
+        ol.clear_options()
+        words = q.lower().split()
+        for value, label, desc in self.options:
+            if words and not all(w in f"{label} {desc} {value}".lower() for w in words):
+                continue
+            t = Text()
+            t.append("✓ " if value == self.current else "  ", style=ORANGE)
+            t.append(label, style=FG)
+            if desc:
+                t.append("\n    " + desc, style=DIM)
+            ol.add_option(Option(t, id=value))
+        if ol.option_count:
+            ids = [ol.get_option_at_index(i).id for i in range(ol.option_count)]
+            ol.highlighted = ids.index(self.current) if self.current in ids else 0
 
     def on_mount(self) -> None:
+        self._fill()
+        box = self.query("#picker-search")
+        (box.first() if box else self.query_one(OptionList)).focus()
+
+    @on(Input.Changed, "#picker-search")
+    def _search(self, ev: Input.Changed) -> None:
+        self._fill(ev.value)
+
+    def on_key(self, ev) -> None:
+        if isinstance(self.focused, Input) and ev.key in ("up", "down"):
+            ol = self.query_one(OptionList)
+            if ol.option_count:
+                h = ol.highlighted or 0
+                ol.highlighted = max(0, min(ol.option_count - 1, h + (1 if ev.key == "down" else -1)))
+            ev.stop()
+
+    @on(Input.Submitted, "#picker-search")
+    def _enter(self, ev: Input.Submitted) -> None:
         ol = self.query_one(OptionList)
-        ids = [v for v, _, _ in self.options]
-        if self.current in ids:
-            ol.highlighted = ids.index(self.current)
-        ol.focus()
+        if ol.highlighted is not None and ol.option_count:
+            self.dismiss(ol.get_option_at_index(ol.highlighted).id)
 
     @on(OptionList.OptionSelected)
     def chosen(self, ev: OptionList.OptionSelected) -> None:

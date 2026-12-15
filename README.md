@@ -83,8 +83,10 @@ your own PC and back again.
 | Changes and preview | `git diff` of the workspace, files edited in this chat, and local URLs Claude started. |
 | Transcript views | Normal, Focus (hides tools), Thinking (shows reasoning) and Verbose (expands every tool call). `Ctrl+Y` cycles them. |
 | Local models | `/local` lists the models on your PC and moves the chat onto one. `/claude` brings it back. The original chat is never changed. |
+| API providers | Add any provider with an Anthropic-compatible API (URL, API key, models). Every model it lists shows in the model picker next to Claude. Keys are encrypted for your Windows user. |
+| Instructions and mods | Your own system prompt plus switchable instruction snippets (mods) for every chat, on Claude, provider and local models. Five built-in mods carry your always-on skills to non-Claude models. |
 | Accounts | See who you're signed in as (email, organisation, plan), log in with claude.ai, Console or SSO, log out, and switch between profiles. |
-| Your Claude | Your name, your work, how you like answers, and custom instructions for dashboard chats. |
+| Your Claude | Your name, your work and how you like answers. |
 | Themes | Dark, light and high-contrast colours, 11 code colour schemes, the Windows Terminal font, and import from VS Code, Cursor or Windsurf. |
 | Notifications and wellbeing | Desktop notifications when a background chat finishes or needs you. Break reminders, a daily time limit and quiet hours. |
 | Remote Control | One switch makes the chat reachable from claude.ai and the mobile app. |
@@ -196,7 +198,7 @@ Ollama, start the server with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve` if your
 | Ollama 0.14+ | `127.0.0.1:11434`, models from `/api/tags` |
 | LM Studio 0.4+ | the `lms` CLI: chat models from `lms ls`, port from `lms server status` |
 | colibri | `~/colibri`, server on port 8000 |
-| Anything else | Settings → Local models → Add…: `name http://host:port model-id [context]` for llama.cpp, vLLM, LiteLLM or a machine on your network |
+| Anything else | Settings → Models → Add provider…: a URL, an optional API key and optional model ids. Works for llama.cpp, vLLM, LiteLLM, a machine on your network, or a cloud provider such as OpenRouter or DeepSeek |
 
 The server has to speak Anthropic's `POST /v1/messages`, which all of the above do. Claude Code runs against it with a
 small prompt (`--bare`, no MCP servers) so the model's context goes to your conversation. The chat moves as a copy
@@ -247,7 +249,9 @@ your skills, goes to Claude.
 | Response language | `language` |
 | Project instructions / settings | `<folder>/CLAUDE.md`, `<folder>/.claude/settings.json` |
 | Branch prefix, labels, transcript view, panels, notifications, wellbeing, theme, Your Claude, local servers | the dashboard's own `~/.claude-desktop-cli/config.json` |
-| Custom instructions (Your Claude) | `~/.claude-desktop-cli/system-prompt.md`, added to dashboard chats with `--append-system-prompt` |
+| Instructions (Your Claude) | `~/.claude-desktop-cli/system-prompt.md` |
+| Mods | `~/.claude-desktop-cli/mods/<name>.md`, switched on in `config.json` → `mods_on`. Instructions and mods go to every chat through `--append-system-prompt-file` |
+| Provider API keys | `~/.claude-desktop-cli/keys.json`, encrypted with Windows DPAPI (plain text in a 0600 file on macOS and Linux). `token_env` in `config.json` reads a key from an environment variable instead |
 | Terminal font | Windows Terminal `settings.json` → `profiles.defaults.font` (a backup is kept, and files with comments are left alone) |
 | Account profiles | `~/.claude-desktop-cli/profiles/<name>/`, used as that account's `CLAUDE_CONFIG_DIR` |
 

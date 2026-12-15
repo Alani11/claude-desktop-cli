@@ -24,7 +24,6 @@ PERM_FLAG = {"default": "manual"}   # desktop store name -> CLI --permission-mod
 
 class ClaudeProc:
     extra_args: list[str] = []      # e.g. ["--mcp-config", path] set by the app
-    append_prompt: str | None = None  # e.g. the branch-prefix rule from Settings
 
     def __init__(self, cwd: str, on_event: Callable[[dict], None] | None = None):
         self.cwd = cwd if cwd and os.path.isdir(cwd) else os.path.expanduser("~")

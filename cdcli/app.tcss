@@ -127,7 +127,12 @@ Button.opt { background: #3a3936; color: #e8e6df; }
 Button:focus { text-style: bold reverse; }
 
 /* modal dialogs */
-PickerScreen, NewChatScreen { align: center middle; background: #00000080; }
+PickerScreen, NewChatScreen, ProviderScreen { align: center middle; background: #00000080; }
+#prov-dlg { width: 80; }
+#prov-dlg Input { margin-top: 1; }
+#prov-status { margin-top: 1; height: auto; }
+#prov-dlg .btnrow { margin-top: 1; }
+#picker-search { margin-bottom: 1; }
 .dialog {
     width: 72;
     max-height: 80%;

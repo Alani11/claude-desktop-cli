@@ -6,6 +6,7 @@ Backends found automatically:
   Ollama      http://127.0.0.1:11434 (`ollama serve`); models from /api/tags
   custom      any URL in ~/.claude-desktop-cli/config.json -> "local_endpoints":
               [{"name": "My box", "base_url": "http://host:port", "models": ["id"], "token": "..."}]
+              ("token_env": "VAR" instead of "token" reads the key from that environment variable)
 All of them must answer Anthropic's POST /v1/messages (colibri, LM Studio 0.4+, Ollama 0.14+ do).
 
 A model is picked with the value "local:<backend>:<model id>" ("local:qwen4" = colibri, kept
@@ -27,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import uuid
 from dataclasses import dataclass
@@ -58,6 +60,7 @@ class Model:
     token: str = "local"
     running: bool = False
     note: str = ""
+    remote: bool = False   # a provider on the internet, not this PC
 
 
 def _http_json(url: str, timeout: float = 2.0, data: bytes | None = None):
@@ -148,23 +151,179 @@ def _ollama() -> list[Model]:
                   running) for t in tags if "embed" not in t["name"]]
 
 
+# ------------------------------------------------------------ provider keys
+KEYS = APP_DIR / "keys.json"                  # API keys by endpoint name; never in config.json
+MODEL_CACHE = APP_DIR / "models-cache.json"   # last full list, so the picker is full at startup
+
+
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    """Windows DPAPI: only this Windows user on this PC can decrypt."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    src, dst = Blob(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), Blob()
+    crypt = ctypes.windll.crypt32
+    fn = crypt.CryptProtectData if protect else crypt.CryptUnprotectData
+    if not fn(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(dst)):
+        raise OSError("Windows could not encrypt or decrypt the key")
+    try:
+        return ctypes.string_at(dst.pbData, dst.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(dst.pbData)
+
+
+def _read_json(p: Path) -> dict:
+    try:
+        j = json.loads(p.read_text(encoding="utf-8"))
+        return j if isinstance(j, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_key(name: str, key: str) -> None:
+    import base64
+    j = _read_json(KEYS)
+    if os.name == "nt":
+        j[name] = "dpapi:" + base64.b64encode(_dpapi(key.encode("utf-8"), True)).decode()
+    else:   # ponytail: plain text in a 0600 file off Windows; use token_env for anything stricter
+        j[name] = "plain:" + base64.b64encode(key.encode("utf-8")).decode()
+    KEYS.parent.mkdir(parents=True, exist_ok=True)
+    KEYS.write_text(json.dumps(j, indent=1), encoding="utf-8")
+    try:
+        os.chmod(KEYS, 0o600)
+    except OSError:
+        pass
+
+
+def delete_key(name: str) -> None:
+    j = _read_json(KEYS)
+    if j.pop(name, None) is not None:
+        KEYS.write_text(json.dumps(j, indent=1), encoding="utf-8")
+
+
+def load_key(name: str) -> str:
+    import base64
+    v = _read_json(KEYS).get(name) or ""
+    try:
+        kind, b = v.split(":", 1)
+        raw = base64.b64decode(b)
+        return (_dpapi(raw, False) if kind == "dpapi" else raw).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def endpoint_token(e: dict) -> str:
+    """The key for an endpoint: token_env, then the saved key, then a plain "token"."""
+    if e.get("token_env"):
+        v = os.environ.get(e["token_env"], "")
+        if not v and os.name == "nt":   # set with setx after this terminal opened: read it from the registry
+            try:
+                import winreg
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+                    v = str(winreg.QueryValueEx(k, e["token_env"])[0])
+            except OSError:
+                v = ""
+        return v
+    return load_key(e.get("name") or "") or e.get("token") or ""
+
+
+def is_remote(base: str) -> bool:
+    host = re.sub(r"^https?://", "", base).split("/")[0].split(":")[0].lower()
+    return host not in ("127.0.0.1", "localhost", "::1", "0.0.0.0") and not host.startswith(("192.168.", "10."))
+
+
+def remote_models(base: str, token: str, timeout: float = 10.0) -> list[tuple[str, int]]:
+    """Every chat model a server lists at GET /v1/models: (id, context tokens)."""
+    req = urllib.request.Request(base.rstrip("/") + "/v1/models", headers={
+        "authorization": f"Bearer {token}", "x-api-key": token, "anthropic-version": "2023-06-01"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8", "replace") or "{}").get("data") or []
+    out = []
+    for m in data:
+        mid = m.get("id") or ""
+        if not mid or m.get("supports_image_generation") or m.get("supports_embeddings") or "embed" in mid:
+            continue
+        ctx = m.get("context_window_tokens") or m.get("context_length") or m.get("max_input_tokens") or 0
+        out.append((mid, int(ctx or 0)))
+    return out
+
+
+def check_provider(base: str, token: str, model: str) -> str | None:
+    """Send a 1-token message the way chats will. None = works, else the reason it doesn't."""
+    body = json.dumps({"model": model, "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    req = urllib.request.Request(base.rstrip("/") + "/v1/messages", data=body, headers={
+        "content-type": "application/json", "authorization": f"Bearer {token}", "x-api-key": token,
+        "anthropic-version": "2023-06-01"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            j = json.loads(r.read().decode("utf-8", "replace") or "{}")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:300]
+        if e.code == 404:
+            return ("This URL has no Anthropic /v1/messages endpoint. Chats need an Anthropic-compatible URL "
+                    "(OpenAI-only APIs don't work here).")
+        return f"HTTP {e.code}: {detail}"
+    except Exception as e:
+        return f"Can't reach {base}: {e}"
+    return None if j.get("type") == "message" or "content" in j else f"Unexpected reply: {str(j)[:200]}"
+
+
+def _endpoint(name: str) -> dict | None:
+    return next((e for e in _cfg().get("local_endpoints") or [] if (e.get("name") or "custom") == name), None)
+
+
 def _custom() -> list[Model]:
     out = []
+    known = {m["value"]: m for m in _read_json(MODEL_CACHE).get("models") or []}
     for e in _cfg().get("local_endpoints") or []:
         name, base = e.get("name") or "custom", (e.get("base_url") or "").rstrip("/")
         if not base:
             continue
-        for mid in e.get("models") or []:
+        remote, default_ctx = is_remote(base), int(e.get("context") or 32768)
+        if e.get("models"):          # a fixed list in config wins
+            ids, ok = [(mid, 0) for mid in e["models"]], True
+        else:
+            try:
+                ids, ok = remote_models(base, endpoint_token(e)), True
+            except Exception:        # offline or key problem: keep showing what it listed last time
+                prefix = f"local:custom:{name}:"
+                ids = [(v[len(prefix):], int(m.get("ctx") or 0)) for v, m in known.items() if v.startswith(prefix)]
+                ok = False
+        for mid, ctx in ids:
             out.append(Model(f"local:custom:{name}:{mid}", f"custom:{name}", mid, f"{mid} · {name}", base,
-                             int(e.get("context") or 32768), e.get("token") or "local", True))
+                             ctx or default_ctx, "", ok, "" if ok else "not reachable right now", remote))
     return out
 
 
-_cache: tuple[float, list[Model]] = (0.0, [])
+def _save_cache(found: list[Model]) -> None:
+    rows = [{"value": m.value, "backend": m.backend, "model_id": m.model_id, "label": m.label,
+             "base_url": m.base_url, "ctx": m.ctx, "remote": m.remote} for m in found]   # never the key
+    try:
+        MODEL_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        MODEL_CACHE.write_text(json.dumps({"models": rows}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _load_cache() -> list[Model]:
+    out = []
+    for r in _read_json(MODEL_CACHE).get("models") or []:
+        try:
+            out.append(Model(r["value"], r["backend"], r["model_id"], r["label"], r["base_url"], int(r["ctx"]),
+                             "", False, "", bool(r.get("remote"))))
+        except (KeyError, TypeError, ValueError):
+            pass
+    return out
+
+
+_cache: tuple[float, list[Model]] = (0.0, [] if os.environ.get("CDCLI_DEMO") else _load_cache())
 
 
 def models(fresh: bool = False) -> list[Model]:
-    """Every local model on this PC (cached 20 s)."""
+    """Every local and provider model (cached 20 s; the last list is kept on disk)."""
     global _cache
     if os.environ.get("CDCLI_DEMO"):
         return [Model("local:ollama:qwen3:8b", "ollama", "qwen3:8b", "qwen3:8b · Ollama", "http://127.0.0.1:11434",
@@ -180,6 +339,7 @@ def models(fresh: bool = False) -> list[Model]:
         except Exception:
             pass
     _cache = (time.time(), found)
+    _save_cache(found)
     return found
 
 
@@ -197,6 +357,16 @@ def get(value: str | None) -> Model | None:
         return next((m for m in ms if m.backend == "colibri"), None) or \
             Model(VALUE, "colibri", "qwen4-35b-a3b-colibri", "qwen4-35b-a3b-colibri · colibri",
                   "http://127.0.0.1:8000", 65536, "colibri")
+    if value.startswith("local:custom:"):               # from config, so the key is current and never cached
+        parts = value.split(":", 3)
+        e = _endpoint(parts[2]) if len(parts) == 4 else None
+        if not e or not e.get("base_url"):
+            return None
+        hit = next((m for m in ms if m.value == value), None)
+        base = e["base_url"].rstrip("/")
+        return Model(value, f"custom:{parts[2]}", parts[3], f"{parts[3]} · {parts[2]}", base,
+                     hit.ctx if hit else int(e.get("context") or 32768), endpoint_token(e) or "local",
+                     True, "", is_remote(base))
     hit = next((m for m in ms if m.value == value), None)
     if hit:
         return hit
@@ -213,7 +383,7 @@ def get(value: str | None) -> Model | None:
 
 def label(value: str | None) -> str:
     m = get(value)
-    return f"Local · {m.label}" if m else LABEL
+    return (f"Provider · {m.label}" if m.remote else f"Local · {m.label}") if m else LABEL
 
 
 def env(base: dict | None = None, value: str | None = VALUE) -> dict:
@@ -267,8 +437,8 @@ def start(value: str | None = VALUE, wait_s: int = 600) -> str | None:
     """Make the server (and model) ready. Returns an error message, or None when ready."""
     m = get(value)
     if not m:
-        return f"local model not found: {value}"
-    if ready(value):
+        return f"model not found: {value}"
+    if m.remote or ready(value):     # providers are always up; a bad key shows as the chat's error
         return None
     if m.backend == "colibri":
         if not COLI.is_file():

@@ -36,7 +36,7 @@ URLS = {
 }
 
 SECTIONS = [("setup", "Your setup", "☺"), ("you", "Your Claude", "✱"), ("code", "Claude Code", "</>"),
-            ("local", "Local models", "⌂"), ("caps", "Capabilities", "▣"), ("appearance", "Appearance", "◐"),
+            ("local", "Models", "⌂"), ("caps", "Capabilities", "▣"), ("appearance", "Appearance", "◐"),
             ("notify", "Notifications", "◔"), ("wellbeing", "Wellbeing", "❀"), ("account", "Account & usage", "◯"),
             ("help", "Help", "?")]
 THEMES = [("dark", "Dark"), ("light", "Light"), ("contrast", "High contrast")]
@@ -74,6 +74,15 @@ class Row(Horizontal):
                 yield Static(Text(self.desc, style=DIM), classes="setrow-desc")
         if self.control is not None:
             yield self.control
+
+
+def _found_text(ms) -> str:
+    """One entry per source: "colibri: 1 model (off) · Experiential: 313 models"."""
+    by: dict[str, list] = {}
+    for m in ms:
+        by.setdefault(m.backend.removeprefix("custom:"), []).append(m)
+    return " · ".join(f"{k}: {len(v)} model{'s' if len(v) != 1 else ''}{'' if any(m.running for m in v) else ' (off)'}"
+                      for k, v in by.items()) + ". All of them are in the model picker (Ctrl+O)."
 
 
 def _btn(label: str, bid: str) -> Button:
@@ -171,9 +180,16 @@ class SettingsScreen(Screen):
                   Input(value=cfg.get("you_work") or "", id="in-you_work", classes="setinput"), "", "you")
         yield Row("Personal preferences", "How Claude should respond: tone, length, things to avoid.",
                   Input(value=cfg.get("you_prefs") or "", id="in-you_prefs", classes="setinput wide"), "", "you")
-        yield Row("Custom instructions", "Extra system prompt added to every chat started from this dashboard "
-                  f"({config.SYSTEM_PROMPT.name}). Unlike CLAUDE.md it doesn't apply to the terminal CLI.",
+        yield Row("Instructions", "Your own system prompt for every dashboard chat, on Claude, provider and "
+                  f"local models ({config.SYSTEM_PROMPT.name}). The terminal CLI doesn't use it.",
                   _btn("Edit", "edit-sysprompt"), "Dashboard", "you")
+        yield Row("Mods", "Instruction snippets you switch on and off. Each one goes into every dashboard chat. "
+                  "The five built-in ones are short versions of your always-on skills, so provider and local "
+                  "models follow them too. Claude models skip those five while Always-on skills is on, because "
+                  "they load the full skills.", _btn("New mod…", "mod-new"), "Dashboard", "you")
+        for name, on in config.mods():
+            yield Row(f"  {name}", "", Horizontal(_btn("Edit", f"mod-edit-{name}"),
+                      Switch(value=on, id=f"mod-sw-{name}"), classes="btnrow"), "Mod", "you")
         yield Row("claude.ai profile", "Your name and preferences on claude.ai live on Anthropic's servers; "
                   "apps can't read them. Set them there for claude.ai and the desktop app.",
                   _btn("Open", "url-profile"), "", "you")
@@ -207,20 +223,32 @@ class SettingsScreen(Screen):
 
         # -------------------------------------------------------- local models
         from . import local_model
-        yield Static(Text("Local models", style=f"bold {FG}"), classes="sethead", id="h-local")
+        yield Static(Text("Models: providers and this PC", style=f"bold {FG}"), classes="sethead", id="h-local")
         yield Row("Run a model on this PC", "Private and offline. Type /local in a chat to pick one; the chat moves "
                   "over as a copy and /claude brings it back. Works with colibri, LM Studio and Ollama "
                   "(any server with Anthropic's /v1/messages).", Horizontal(_btn("Choose…", "local-pick"),
                   _btn("Refresh", "local-refresh"), classes="btnrow"), "", "local")
         found = local_model._cache[1]
-        yield Row("Found", ", ".join(f"{m.label}{'' if m.running else ' (off)'}" for m in found) if found
+        yield Row("Found", _found_text(found) if found
                   else ("Not scanned yet: press Refresh." if not local_model._cache[0] else
                         "None. Install colibri, LM Studio (load a chat model) or Ollama, or add a server below."),
                   None, "", "local", id="local-found")
-        eps = cfg.get("local_endpoints") or []
-        yield Row("Custom servers", (", ".join(f"{e.get('name')} ({e.get('base_url')})" for e in eps) or "None.")
-                  + " Any Anthropic-compatible URL: llama.cpp, vLLM, LiteLLM, a box on your network.",
-                  Horizontal(_btn("Add…", "local-add"), _btn("Edit JSON", "edit-appcfg"), classes="btnrow"), "", "local")
+        yield Row("API providers", "Use models from any provider with an Anthropic-compatible API: add its URL, "
+                  "API key and model. They show in the model picker next to Claude. Keys are encrypted for your "
+                  "Windows user (keys.json), never written to config.json.",
+                  Horizontal(_btn("Add provider…", "prov-add"), _btn("Edit JSON", "edit-appcfg"), classes="btnrow"),
+                  "", "local")
+        by_ep: dict[str, int] = {}
+        for m in found:
+            by_ep[m.backend] = by_ep.get(m.backend, 0) + 1
+        for i, e in enumerate(cfg.get("local_endpoints") or []):
+            name = e.get("name") or "custom"
+            n = by_ep.get(f"custom:{name}", 0)
+            key = "key from $" + e["token_env"] if e.get("token_env") else (
+                "key saved" if local_model.load_key(name) else ("key in config.json" if e.get("token") else "no key"))
+            yield Row(name, f"{e.get('base_url')} · {n} model{'s' if n != 1 else ''} · {key}",
+                      _btn("Remove", f"prov-del-{i}"), "Provider" if local_model.is_remote(e.get("base_url") or "")
+                      else "This PC", "local")
 
         # -------------------------------------------------------- capabilities
         yield Static(Text("Capabilities", style=f"bold {FG}"), classes="sethead", id="h-caps")
@@ -388,6 +416,10 @@ class SettingsScreen(Screen):
             if hook:
                 hook()
             return
+        if sid and sid.startswith("mod-sw-"):
+            config.set_mod(sid[7:], v)
+            self.notify(f"Mod {sid[7:]} {'on' if v else 'off'} (new and resumed chats)", timeout=2)
+            return
         if sid == "sw-alwayson":
             try:
                 config.set_always_on(v)
@@ -504,7 +536,7 @@ class SettingsScreen(Screen):
             config.AGENTS_DIR.mkdir(parents=True, exist_ok=True)
             app.handle_action(f"open:{config.AGENTS_DIR}")
         elif bid == "edit-sysprompt":
-            app.push_screen(FileEditor(config.SYSTEM_PROMPT, "Custom instructions (dashboard chats)"),
+            app.push_screen(FileEditor(config.SYSTEM_PROMPT, "Instructions (every dashboard chat)"),
                             lambda saved: saved and getattr(app, "apply_app_config", lambda: None)())
         elif bid == "edit-appcfg":
             app.push_screen(FileEditor(config.APP_CONFIG, "Dashboard config.json", json_mode=True),
@@ -514,10 +546,34 @@ class SettingsScreen(Screen):
             app.pick_local()
         elif bid == "local-refresh":
             self._scan_local()
-        elif bid == "local-add":
+        elif bid == "prov-add":
+            app.push_screen(ProviderScreen(), lambda added: added and self._after_provider())
+        elif bid.startswith("prov-del-"):
+            eps = config.app_config().get("local_endpoints") or []
+            i = int(bid[9:])
+            if i < len(eps):
+                gone = eps.pop(i)
+                config.set_app("local_endpoints", eps)
+                from . import local_model
+                local_model.delete_key(gone.get("name") or "")
+                self.notify(f"Removed {gone.get('name')}", timeout=3)
+                self._after_provider()
+        elif bid == "mod-new":
             from .widgets import PromptScreen
-            app.push_screen(PromptScreen("Add a local server", "name  http://host:port  model-id [context]"),
-                            self._add_endpoint)
+
+            def made(name):
+                if not name:
+                    return
+                try:
+                    p = config.new_mod(name)
+                except ValueError as e:
+                    self.notify(str(e), severity="warning")
+                    return
+                app.push_screen(FileEditor(p, f"Mod: {p.stem}"), lambda _: self._reload())
+            app.push_screen(PromptScreen("New mod", "Name, e.g. french-replies"), made)
+        elif bid.startswith("mod-edit-"):
+            name = bid[9:]
+            app.push_screen(FileEditor(config.MODS_DIR / f"{name}.md", f"Mod: {name}"))
         elif bid == "restart":
             app.exit("restart")
         elif bid.startswith("import-"):
@@ -581,25 +637,19 @@ class SettingsScreen(Screen):
             row = self.query_one("#local-found", Row)
             row.query_one(".setrow-desc", Static).update(Text("Scanning…", style=DIM))
             ms = await asyncio.to_thread(local_model.models, True)
-            txt = ", ".join(f"{m.label}{'' if m.running else ' (off)'}" for m in ms) or \
+            txt = _found_text(ms) or \
                 "None. Install colibri, LM Studio (load a chat model) or Ollama, or add a server below."
             row.query_one(".setrow-desc", Static).update(Text(txt, style=DIM))
         self.run_worker(go(), group="local-scan", exclusive=True)
 
-    def _add_endpoint(self, line: str | None) -> None:
-        parts = (line or "").split()
-        if len(parts) < 3 or not parts[1].startswith(("http://", "https://")):
-            if line:
-                self.notify("Format: name  http://host:port  model-id  [context tokens]", severity="warning", timeout=8)
-            return
-        ep = {"name": parts[0], "base_url": parts[1], "models": [parts[2]]}
-        if len(parts) > 3 and parts[3].isdigit():
-            ep["context"] = int(parts[3])
-        config.set_app("local_endpoints", (config.app_config().get("local_endpoints") or []) + [ep])
+    def _after_provider(self) -> None:
+        """A provider was added or removed: rescan, then rebuild the rows."""
         from . import local_model
-        local_model._cache = (0.0, [])
-        self.notify(f"Added {parts[0]}. /local lists it now.", timeout=4)
-        self._reload()
+
+        async def go():
+            await asyncio.to_thread(local_model.models, True)
+            self._reload()
+        self.run_worker(go(), group="local-scan", exclusive=True)
 
     def _load_account(self) -> None:
         async def go():
@@ -627,6 +677,83 @@ class SettingsScreen(Screen):
             await body.mount_all(list(self._rows()))
             self.call_after_refresh(lambda: setattr(self, "_loading", False))
         self.run_worker(go(), exclusive=True, group="reload")
+
+
+class ProviderScreen(ModalScreen):
+    """Add an API provider: URL, key, models. Saved only after a real test message works."""
+
+    BINDINGS = [Binding("escape", "dismiss(False)", "Close", priority=True)]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog", id="prov-dlg"):
+            yield Static(Text("Add an API provider", style=f"bold {FG}"), classes="dlg-title")
+            yield Static(Text("The URL must speak Anthropic's /v1/messages (Anthropic, OpenRouter, DeepSeek, "
+                              "Moonshot, z.ai, LiteLLM and most gateways do).", style=DIM))
+            yield Input(placeholder="Name, e.g. OpenRouter", id="prov-name")
+            yield Input(placeholder="URL, e.g. https://openrouter.ai/api", id="prov-url")
+            yield Input(placeholder="API key", password=True, id="prov-key")
+            yield Input(placeholder="Models (comma separated). Empty = every model it lists", id="prov-models")
+            yield Input(placeholder="Context tokens if the provider doesn't say (default 32768)", id="prov-ctx")
+            yield Static("", id="prov-status")
+            with Horizontal(classes="btnrow"):
+                yield Button("Test and save", id="prov-save", classes="setbtn")
+                yield Button("Cancel", id="prov-cancel", classes="setbtn")
+
+    def on_mount(self) -> None:
+        self.query_one("#prov-name", Input).focus()
+
+    def _say(self, msg: str, bad: bool = True) -> None:
+        self.query_one("#prov-status", Static).update(Text(msg, style=RED if bad else DIM))
+
+    @on(Button.Pressed, "#prov-cancel")
+    def _cancel(self) -> None:
+        self.dismiss(False)
+
+    @on(Button.Pressed, "#prov-save")
+    @on(Input.Submitted)
+    def _save(self) -> None:
+        from . import local_model
+        v = {k: self.query_one(f"#prov-{k}", Input).value.strip() for k in ("name", "url", "key", "models", "ctx")}
+        name = re.sub(r"[^\w\- .]", "", v["name"]).strip()
+        url = v["url"].rstrip("/")
+        if url.endswith("/v1/messages"):
+            url = url[:-len("/v1/messages")]
+        if not name or ":" in v["name"]:
+            return self._say("Give it a name (no colons).")
+        if not url.startswith(("http://", "https://")):
+            return self._say("The URL starts with https:// (or http:// on your own network).")
+        if v["ctx"] and not v["ctx"].isdigit():
+            return self._say("Context is a number of tokens, e.g. 131072.")
+        fixed = [m.strip() for m in v["models"].split(",") if m.strip()]
+
+        async def go():
+            self._say("Listing models…", bad=False)
+            try:
+                listed = [m for m, _ in await asyncio.to_thread(local_model.remote_models, url, v["key"])]
+            except Exception as e:
+                listed = []
+                if not fixed:
+                    return self._say(f"Couldn't list its models ({e}). Type a model id in Models.")
+            first = (fixed or listed)[0] if (fixed or listed) else None
+            if not first:
+                return self._say("The provider listed no chat models. Type a model id in Models.")
+            self._say(f"Sending a test message to {first}…", bad=False)
+            err = await asyncio.to_thread(local_model.check_provider, url, v["key"], first)
+            if err:
+                return self._say(err)
+            ep = {"name": name, "base_url": url}
+            if fixed:
+                ep["models"] = fixed
+            if v["ctx"]:
+                ep["context"] = int(v["ctx"])
+            eps = [e for e in config.app_config().get("local_endpoints") or [] if e.get("name") != name]
+            if v["key"]:
+                local_model.save_key(name, v["key"])
+            config.set_app("local_endpoints", eps + [ep])
+            n = len(fixed or listed)
+            self.app.notify(f"{name} added: {n} model{'s' if n != 1 else ''} in the picker (Ctrl+O).", timeout=5)
+            self.dismiss(True)
+        self.run_worker(go(), exclusive=True, group="prov")
 
 
 class FileEditor(ModalScreen):

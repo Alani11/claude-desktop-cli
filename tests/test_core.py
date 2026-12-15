@@ -101,6 +101,68 @@ def test_always_on_toggle_keeps_bytes():
     assert md.read_bytes() == before + b"\r\n" and not config.always_on_enabled()
 
 
+def test_mods_reach_every_model_but_skills_skip_claude():
+    config.set_always_on(True)
+    config.new_mod("french")
+    (config.MODS_DIR / "french.md").write_text("Reply in French.", encoding="utf-8")
+    local, claude = config.mods_prompt(claude=False), config.mods_prompt(claude=True)
+    assert "[ponytail]" in local and "[french] Reply in French." in local and config.SKILL_TAG not in local
+    assert "[ponytail]" not in claude and "[french]" in claude          # full skills load on Claude instead
+    config.set_mod("ponytail", False)
+    assert "[ponytail]" not in config.mods_prompt(claude=False)
+    config.set_always_on(False)
+
+
+def test_provider_lists_models_and_resolves_after_restart():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from cdcli import local_model
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _send(self, obj):
+            b = json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            seen.append(self.headers.get("authorization"))
+            self._send({"data": [{"id": "big-1", "context_window_tokens": 131072}, {"id": "small:free"},
+                                 {"id": "text-embed-3", "supports_embeddings": True}]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+            seen.append(body["model"])
+            self._send({"type": "message", "content": [{"type": "text", "text": "h"}]})
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        assert local_model.remote_models(url, "k") == [("big-1", 131072), ("small:free", 0)]
+        assert local_model.check_provider(url, "k", "big-1") is None and seen[-1] == "big-1"
+        local_model.save_key("Fake", "sk-test-123")
+        assert "sk-test-123" not in local_model.KEYS.read_text()                       # encrypted at rest on Windows
+        config.set_app("local_endpoints", [{"name": "Fake", "base_url": url}])
+        ms = local_model.models(fresh=True)
+        assert {m.value for m in ms} >= {"local:custom:Fake:big-1", "local:custom:Fake:small:free"}
+        assert seen[-1] == "Bearer sk-test-123"
+        assert "sk-test-123" not in local_model.MODEL_CACHE.read_text()                 # key never cached
+        local_model._cache = (0.0, local_model._load_cache())                          # like a restart
+        m = local_model.get("local:custom:Fake:small:free")
+        assert m and m.base_url == url and m.model_id == "small:free" and m.token == "sk-test-123"
+        assert local_model.env({}, m.value)["ANTHROPIC_BASE_URL"] == url
+    finally:
+        srv.shutdown()
+        config.set_app("local_endpoints", [])
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

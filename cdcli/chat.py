@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from typing import Callable
 
-from . import local_model
+from . import config, local_model
 from .probe import PERM_FLAG, ClaudeProc
 from .transcript import Item
 
@@ -48,11 +48,13 @@ class ChatSession(ClaudeProc):
             args += ["--effort", self.effort]
         if self.permission_mode:
             args += ["--permission-mode", PERM_FLAG.get(self.permission_mode, self.permission_mode)]
-        if ClaudeProc.append_prompt and not self.local:
-            ap = ClaudeProc.append_prompt
-            if exe.lower().endswith((".cmd", ".bat")):   # npm shim: cmd.exe cuts at newlines and eats quotes
-                ap = " ".join(ap.split()).replace('"', "'")   # ponytail: % may still expand there; native install is fine
-            args += ["--append-system-prompt", ap]
+        ap = config.chat_prompt(claude=not self.local)     # Your Claude, instructions and mods, every model
+        if ap:
+            # a file, not an argument: the npm .cmd shim cuts arguments at newlines
+            f = config.APP_DIR / "prompts" / f"{self.cli_session_id}.md"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(ap, encoding="utf-8")
+            args += ["--append-system-prompt-file", str(f)]
         return args
 
     @property

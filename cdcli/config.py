@@ -175,6 +175,91 @@ def app_config() -> dict:
     return {**APP_DEFAULTS, **data}
 
 
+# ---------------------------------------------------------------- AI mods
+# A mod is a .md file of instructions added to every dashboard chat while it is switched on.
+# The built-in ones are short versions of the always-on skills, so local and provider models
+# (which start with --bare and never load skills) follow them too. A mod whose first line is
+# SKILL_TAG is skipped for Claude models while Always-on skills is on: those load the full skill.
+MODS_DIR = APP_DIR / "mods"
+SKILL_TAG = "<!-- skill: Claude models load the full skill instead -->"
+DEFAULT_MODS = {
+    "caveman": "Answer tersely. Drop pleasantries, hedging, filler and recaps. Short sentences and fragments are "
+               "fine. Keep code, commands, paths, numbers and error text exact and complete.",
+    "ponytail": "Build the simplest thing that works. Before writing code: does it need to exist, does the "
+                "codebase already have it, does the standard library or an installed dependency do it? No "
+                "speculative abstractions, no unused options. Fix bugs at the root cause. Never cut input "
+                "validation, error handling or security. Leave one small runnable check for non-trivial logic.",
+    "antislop": "For UI, web pages, user-facing copy and code comments: use the project's existing styles and "
+                "components, real content instead of placeholder text, no decorative gradients or emoji, no "
+                "marketing tone. Comments say why, not what. Copy is short, specific and in the user's voice.",
+    "stop-slop": "In prose: cut filler openers and adverbs, use active voice with a real subject, be specific, "
+                 "vary sentence length, no em dashes, no 'not X but Y' contrasts, no rhetorical questions, no "
+                 "punchy closing one-liners.",
+    "humanizer": "Write like a person: plain words, concrete details, no inflated vocabulary (delve, crucial, "
+                 "landscape, seamless, leverage), no lists of three by reflex, no summary at the end. Keep the "
+                 "meaning, facts and code unchanged.",
+}
+
+
+def _seed_mods() -> None:
+    if MODS_DIR.exists():
+        return
+    MODS_DIR.mkdir(parents=True, exist_ok=True)
+    for name, text in DEFAULT_MODS.items():
+        (MODS_DIR / f"{name}.md").write_text(f"{SKILL_TAG}\n{text}\n", encoding="utf-8")
+
+
+def mods() -> list[tuple[str, bool]]:
+    """(name, switched on) for every mod file, A-Z."""
+    _seed_mods()
+    on = app_config().get("mods_on")
+    on = set(DEFAULT_MODS) if on is None else set(on)
+    return [(p.stem, p.stem in on) for p in sorted(MODS_DIR.glob("*.md"))]
+
+
+def set_mod(name: str, on: bool) -> None:
+    cur = {n for n, v in mods() if v}
+    set_app("mods_on", sorted(cur | {name} if on else cur - {name}))
+
+
+def new_mod(name: str) -> Path:
+    name = re.sub(r"[^\w\- ]", "", name).strip().replace(" ", "-")[:40]
+    if not name:
+        raise ValueError("Give the mod a name (letters, numbers, - or _).")
+    _seed_mods()
+    p = MODS_DIR / f"{name}.md"
+    if not p.exists():
+        p.write_text("", encoding="utf-8")
+    set_mod(name, True)
+    return p
+
+
+def mods_prompt(claude: bool) -> str:
+    """The switched-on mods as one block of instructions."""
+    skip_skills = claude and always_on_enabled()
+    out = []
+    for name, on in mods():
+        if not on:
+            continue
+        try:
+            text = (MODS_DIR / f"{name}.md").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if text.startswith(SKILL_TAG):
+            if skip_skills:
+                continue
+            text = text[len(SKILL_TAG):]
+        if text.strip():
+            out.append(f"[{name}] {text.strip()}")
+    return "\n\n".join(out)
+
+
+def chat_prompt(claude: bool) -> str | None:
+    """Everything a dashboard chat adds to the system prompt: Your Claude, instructions, mods."""
+    parts = [p for p in (branch_prompt(), mods_prompt(claude)) if p]
+    return "\n\n".join(parts) or None
+
+
 # --------------------------------------------------------- always-on skills
 ALWAYS_ON = CLAUDE_DIR / "ALWAYS-ON.md"
 ALWAYS_ON_TEMPLATE = Path(__file__).resolve().parents[1] / "extras" / "always-on-skills" / "ALWAYS-ON.md"

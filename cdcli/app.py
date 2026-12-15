@@ -360,7 +360,6 @@ class DesktopApp(App):
         v = self.cfg.get("transcript_view")
         if v in VIEWS and v != self.view:
             self.view, rerender = v, True
-        ClaudeProc.append_prompt = config.branch_prompt()
         self._layout()
         if rerender:
             self.render_transcript()
@@ -1546,15 +1545,29 @@ class DesktopApp(App):
             cur = s.model or "default"
             if cur not in [o[0] for o in opts]:
                 opts.insert(0, (cur, self.model_label(cur), "current"))
-            if local_model.installed():
-                opts.append(("__local__", "Local models…", "Run a model on this PC (colibri, LM Studio, Ollama, custom)"))
-            self.push_screen(PickerScreen("Model", opts, cur),
-                             lambda v: v and (self.pick_local() if v == "__local__" else self.apply_setting("model", v)))
+            # every provider and local model, from the last scan (kept on disk), always in the same list
+            opts += [(m.value, m.label, self._model_desc(m)) for m in local_model._cache[1]
+                     if m.value not in [o[0] for o in opts]]
+            self.refresh_models()
+            self.push_screen(PickerScreen("Model", opts, cur), lambda v: v and self.apply_setting("model", v))
         elif what == "effort":
             self.push_screen(PickerScreen("Effort", EFFORTS, s.effort), lambda v: v and self.apply_setting("effort", v))
         elif what == "perm":
             self.push_screen(PickerScreen("Permission mode", PERM_MODES, s.permission_mode or "default"),
                              lambda v: v and self.apply_setting("permission_mode", v))
+
+    @staticmethod
+    def _model_desc(m) -> str:
+        if m.remote:
+            return f"Provider · {m.ctx // 1024}k context" + (f" · {m.note}" if m.note else "")
+        return (("● running" if m.running else "○ starts on use") + f" · on this PC · {m.ctx // 1024}k context"
+                + (f" · {m.note}" if m.note else ""))
+
+    @work(group="models", exclusive=True)
+    async def refresh_models(self) -> None:
+        """Rescan providers and local servers in the background; the next picker shows the result."""
+        if time.time() - local_model._cache[0] > 60:
+            await asyncio.to_thread(local_model.models, True)
 
     @work(group="local", exclusive=True)
     async def pick_local(self, name: str = "") -> None:
@@ -1573,9 +1586,9 @@ class DesktopApp(App):
                 return
             return self.apply_setting("model", hit.value)
         cur = self.active.model if self.active else None
-        opts = [(m.value, m.label, ("● running" if m.running else "○ starts on use") + f" · {m.ctx // 1024}k context"
-                 + (f" · {m.note}" if m.note else "")) for m in ms]
-        self.push_screen(PickerScreen("Local model", opts, cur), lambda v: v and self.apply_setting("model", v))
+        opts = [(m.value, m.label, self._model_desc(m)) for m in ms]
+        self.push_screen(PickerScreen("Local and provider models", opts, cur),
+                         lambda v: v and self.apply_setting("model", v))
 
     @work(group="setting")
     async def apply_setting(self, key: str, value: str) -> None:
