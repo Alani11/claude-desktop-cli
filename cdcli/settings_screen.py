@@ -140,6 +140,12 @@ class SettingsScreen(Screen):
                          classes="setwarn")
         yield Row("Personal instructions", "Applies to all your projects (~/.claude/CLAUDE.md).",
                   _btn("Edit", "edit-user-md"), "Local only", "setup")
+        names = config.always_on_skills()
+        yield Row("Always-on skills", "Load these skills at the start of every session, here and in the terminal, "
+                  "without typing them: " + (", ".join(names) or "none listed yet") + ". Each one adds cost to every chat.",
+                  Switch(value=config.always_on_enabled(), id="sw-alwayson"), "Local only", "setup")
+        yield Row("Always-on list", "Choose which skills load and which tools Claude may use unasked "
+                  "(~/.claude/ALWAYS-ON.md).", _btn("Edit", "edit-alwayson"), "Local only", "setup")
         yield Row("Auto memory", "Claude saves and uses notes between chats. Applies to every project and the terminal.",
                   Switch(value=s.get("autoMemoryEnabled", True) is not False, id="sw-automem", disabled=bool(bad)),
                   "Local only", "setup")
@@ -382,6 +388,14 @@ class SettingsScreen(Screen):
             if hook:
                 hook()
             return
+        if sid == "sw-alwayson":
+            try:
+                config.set_always_on(v)
+            except OSError as e:
+                self.notify(f"Not saved: {e}", severity="error", timeout=8)
+                return
+            self.notify(f"Always-on skills {'on' if v else 'off'}. New chats pick it up.", timeout=3)
+            return
         mapping = {"sw-automem": ("autoMemoryEnabled", "Auto memory"),
                    "sw-thinking": ("alwaysThinkingEnabled", "Extended thinking"),
                    "sw-compact": ("autoCompactEnabled", "Auto-compact"),
@@ -475,6 +489,8 @@ class SettingsScreen(Screen):
             self.notify(f"Transcript view: {v.capitalize()}", timeout=2)
         elif bid == "edit-user-md":
             app.push_screen(FileEditor(config.USER_MEMORY, "Personal instructions"))
+        elif bid == "edit-alwayson":
+            app.push_screen(FileEditor(config.ALWAYS_ON, "Always-on skills"), lambda saved: saved and self._reload())
         elif bid in ("edit-settings", "edit-settings-hooks"):
             app.push_screen(FileEditor(config.USER_SETTINGS, "settings.json", json_mode=True),
                             lambda saved: saved and self._reload())

@@ -175,6 +175,51 @@ def app_config() -> dict:
     return {**APP_DEFAULTS, **data}
 
 
+# --------------------------------------------------------- always-on skills
+ALWAYS_ON = CLAUDE_DIR / "ALWAYS-ON.md"
+ALWAYS_ON_TEMPLATE = Path(__file__).resolve().parents[1] / "extras" / "always-on-skills" / "ALWAYS-ON.md"
+_IMPORT_LINE = re.compile(rb"^@ALWAYS-ON\.md[ \t]*\r?\n?", re.M)
+
+
+def always_on_enabled() -> bool:
+    """True when ~/.claude/CLAUDE.md imports ALWAYS-ON.md."""
+    try:
+        return bool(_IMPORT_LINE.search(USER_MEMORY.read_bytes()))
+    except FileNotFoundError:
+        return False
+
+
+def always_on_skills() -> list[str]:
+    """Skill names from the numbered list in ALWAYS-ON.md."""
+    try:
+        text = ALWAYS_ON.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
+    return re.findall(r"^\d+\.\s+`([^`]+)`", text, re.M)
+
+
+def set_always_on(on: bool) -> None:
+    """Add or remove the import line in CLAUDE.md. Only that line's bytes change, so the
+    file's encoding and line endings stay as they were; the old file is kept as a backup."""
+    if on and not ALWAYS_ON.exists() and ALWAYS_ON_TEMPLATE.exists():
+        CLAUDE_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ALWAYS_ON_TEMPLATE, ALWAYS_ON)
+    data = USER_MEMORY.read_bytes() if USER_MEMORY.exists() else b""
+    if on == bool(_IMPORT_LINE.search(data)):
+        return
+    if on:
+        nl = b"\r\n" if b"\r\n" in data else b"\n"
+        new = data + (nl if data and not data.endswith(b"\n") else b"") + b"@ALWAYS-ON.md" + nl
+    else:
+        new = _IMPORT_LINE.sub(b"", data)
+    USER_MEMORY.parent.mkdir(parents=True, exist_ok=True)
+    if USER_MEMORY.exists():
+        shutil.copy2(USER_MEMORY, USER_MEMORY.with_name(USER_MEMORY.name + ".cdcli-backup"))
+    tmp = USER_MEMORY.with_name(USER_MEMORY.name + ".cdcli-tmp")
+    tmp.write_bytes(new)
+    os.replace(tmp, USER_MEMORY)
+
+
 def set_app(key: str, value) -> None:
     try:
         data = read_json(APP_CONFIG)

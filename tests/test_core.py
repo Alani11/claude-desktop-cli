@@ -86,6 +86,21 @@ def test_lmstudio_lists_only_chat_models():
     assert ms[0].base_url == "http://127.0.0.1:1337" and ms[0].ctx == 40960 and ms[0].running
 
 
+def test_always_on_toggle_keeps_bytes():
+    md = config.USER_MEMORY
+    md.parent.mkdir(parents=True, exist_ok=True)
+    before = "# mine\r\ncafé ✓".encode("utf-8")                 # CRLF, non-ASCII, no final newline
+    md.write_bytes(before)
+    assert not config.always_on_enabled()
+    config.set_always_on(True)
+    config.set_always_on(True)                                  # twice: still one line
+    assert md.read_bytes() == before + b"\r\n@ALWAYS-ON.md\r\n"
+    assert config.always_on_enabled() and config.ALWAYS_ON.exists()   # list copied from the template
+    assert config.always_on_skills()[:2] == ["caveman-token-optimizer", "ponytail"]
+    config.set_always_on(False)
+    assert md.read_bytes() == before + b"\r\n" and not config.always_on_enabled()
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

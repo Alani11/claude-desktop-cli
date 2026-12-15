@@ -6,6 +6,10 @@ The skills are `caveman-token-optimizer`, `ponytail`, `antislop`, `stop-slop` an
 
 ## Install
 
+In the dashboard: Settings → Your setup → **Always-on skills**. The switch adds or removes the import line, and **Always-on list → Edit** opens the file.
+
+Without the dashboard:
+
 ```powershell
 powershell -ExecutionPolicy Bypass -File extras/always-on-skills/install.ps1
 ```
