@@ -83,7 +83,7 @@ your own PC and back again.
 | Changes and preview | `git diff` of the workspace, files edited in this chat, and local URLs Claude started. |
 | Transcript views | Normal, Focus (hides tools), Thinking (shows reasoning) and Verbose (expands every tool call). `Ctrl+Y` cycles them. |
 | Local models | `/local` lists the models on your PC and moves the chat onto one. `/claude` brings it back. The original chat is never changed. |
-| API providers | Add any provider with an Anthropic-compatible API (URL, API key, models). Every model it lists shows in the model picker next to Claude. Keys are encrypted for your Windows user. |
+| API providers | Add any provider with an Anthropic-compatible API (URL, API key, models). Every model it lists shows in the model picker next to Claude, and **Add model…** adds any id it doesn't list. Keys are encrypted for your Windows user. |
 | Instructions and mods | Your own system prompt plus switchable instruction snippets (mods) for every chat, on Claude, provider and local models. Five built-in mods carry your always-on skills to non-Claude models. |
 | Accounts | See who you're signed in as (email, organisation, plan), log in with claude.ai, Console or SSO, log out, and switch between profiles. |
 | Your Claude | Your name, your work and how you like answers. |

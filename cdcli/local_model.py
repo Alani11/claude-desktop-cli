@@ -292,6 +292,8 @@ def _custom() -> list[Model]:
                 prefix = f"local:custom:{name}:"
                 ids = [(v[len(prefix):], int(m.get("ctx") or 0)) for v, m in known.items() if v.startswith(prefix)]
                 ok = False
+        listed = {mid for mid, _ in ids}
+        ids += [(mid, 0) for mid in e.get("extra_models") or [] if mid not in listed]   # added by hand
         for mid, ctx in ids:
             out.append(Model(f"local:custom:{name}:{mid}", f"custom:{name}", mid, f"{mid} · {name}", base,
                              ctx or default_ctx, "", ok, "" if ok else "not reachable right now", remote))

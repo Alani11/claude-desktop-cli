@@ -21,7 +21,7 @@ from textual.widgets.option_list import Option
 
 from . import local_model
 from . import catalog, config, desktop_mcp, extras, sources, transcript
-from .settings_screen import AccountMenu, FileEditor, SettingsScreen, URLS
+from .settings_screen import AccountMenu, AddModelScreen, FileEditor, ProviderScreen, SettingsScreen, URLS
 from .chat import ChatSession
 from .fmt import (BG_ACTIVE, BG_CHIP, BORDER, CAT_COLORS, DIM, FAINT, FG, FG2, GREEN, ORANGE,
                   PERMISSION, RED, RULE, ago, bar, clock, lr, markdown_inline, model_name,
@@ -59,7 +59,8 @@ CONSOLE_CMDS = {"/login", "/logout", "/doctor", "/status", "/hooks", "/agents", 
                 "/plugins", "/ide", "/terminal-setup", "/install-github-app", "/theme", "/vim", "/keybindings",
                 "/statusline", "/privacy-settings", "/upgrade", "/extra-usage", "/bug", "/feedback", "/output-style",
                 "/add-dir", "/export", "/rewind", "/todos", "/bashes", "/tasks", "/release-notes", "/migrate-installer"}
-MODALS = (PickerScreen, NewChatScreen, AttachScreen, TextScreen, FileEditor, AccountMenu, PromptScreen)
+MODALS = (PickerScreen, NewChatScreen, AttachScreen, TextScreen, FileEditor, AccountMenu, PromptScreen,
+          ProviderScreen, AddModelScreen)
 LOCAL_DESC = {
     "/new": "Start a new chat in a folder", "/settings": "Open Settings (Ctrl+, or F2)",
     "/config": "Open Settings (the CLI's own /config: Settings › Help)",

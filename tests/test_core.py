@@ -158,6 +158,12 @@ def test_provider_lists_models_and_resolves_after_restart():
         m = local_model.get("local:custom:Fake:small:free")
         assert m and m.base_url == url and m.model_id == "small:free" and m.token == "sk-test-123"
         assert local_model.env({}, m.value)["ANTHROPIC_BASE_URL"] == url
+        # a model id added by hand shows even though the provider doesn't list it; listed ones aren't doubled
+        config.set_app("local_endpoints", [{"name": "Fake", "base_url": url,
+                                            "extra_models": ["hidden-1:free", "big-1"]}])
+        vals = [m.value for m in local_model.models(fresh=True) if m.backend == "custom:Fake"]
+        assert vals.count("local:custom:Fake:big-1") == 1 and "local:custom:Fake:hidden-1:free" in vals
+        assert local_model.get("local:custom:Fake:hidden-1:free").model_id == "hidden-1:free"
     finally:
         srv.shutdown()
         config.set_app("local_endpoints", [])

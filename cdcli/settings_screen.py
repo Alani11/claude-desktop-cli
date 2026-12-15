@@ -246,9 +246,14 @@ class SettingsScreen(Screen):
             n = by_ep.get(f"custom:{name}", 0)
             key = "key from $" + e["token_env"] if e.get("token_env") else (
                 "key saved" if local_model.load_key(name) else ("key in config.json" if e.get("token") else "no key"))
-            yield Row(name, f"{e.get('base_url')} · {n} model{'s' if n != 1 else ''} · {key}",
-                      _btn("Remove", f"prov-del-{i}"), "Provider" if local_model.is_remote(e.get("base_url") or "")
-                      else "This PC", "local")
+            yield Row(name, f"{e.get('base_url')} · {n} model{'s' if n != 1 else ''} · {key}. Add model… puts any "
+                      "model id in the picker, including ones the provider doesn't list.",
+                      Horizontal(_btn("Add model…", f"prov-model-{i}"), _btn("Remove", f"prov-del-{i}"),
+                                 classes="btnrow"),
+                      "Provider" if local_model.is_remote(e.get("base_url") or "") else "This PC", "local")
+            for j, mid in enumerate(e.get("extra_models") or []):
+                yield Row(f"  {mid}", f"Added by you to {name}.", _btn("Remove", f"prov-xdel-{i}-{j}"),
+                          "Custom model", "local")
 
         # -------------------------------------------------------- capabilities
         yield Static(Text("Capabilities", style=f"bold {FG}"), classes="sethead", id="h-caps")
@@ -548,6 +553,18 @@ class SettingsScreen(Screen):
             self._scan_local()
         elif bid == "prov-add":
             app.push_screen(ProviderScreen(), lambda added: added and self._after_provider())
+        elif bid.startswith("prov-model-"):
+            app.push_screen(AddModelScreen(int(bid[11:])), lambda added: added and self._after_provider())
+        elif bid.startswith("prov-xdel-"):
+            i, j = (int(x) for x in bid[10:].split("-"))
+            eps = config.app_config().get("local_endpoints") or []
+            extra = eps[i].get("extra_models") or [] if i < len(eps) else []
+            if j < len(extra):
+                gone = extra.pop(j)
+                eps[i]["extra_models"] = extra
+                config.set_app("local_endpoints", eps)
+                self.notify(f"Removed {gone}", timeout=3)
+                self._after_provider()
         elif bid.startswith("prov-del-"):
             eps = config.app_config().get("local_endpoints") or []
             i = int(bid[9:])
@@ -643,8 +660,10 @@ class SettingsScreen(Screen):
         self.run_worker(go(), group="local-scan", exclusive=True)
 
     def _after_provider(self) -> None:
-        """A provider was added or removed: rescan, then rebuild the rows."""
+        """A provider or model was added or removed: show it now, then again with fresh model counts."""
         from . import local_model
+
+        self._reload()
 
         async def go():
             await asyncio.to_thread(local_model.models, True)
@@ -677,6 +696,74 @@ class SettingsScreen(Screen):
             await body.mount_all(list(self._rows()))
             self.call_after_refresh(lambda: setattr(self, "_loading", False))
         self.run_worker(go(), exclusive=True, group="reload")
+
+
+class AddModelScreen(ModalScreen):
+    """Add one model id to a provider, e.g. a variant it doesn't list. Tested first, savable anyway."""
+
+    BINDINGS = [Binding("escape", "dismiss(False)", "Close", priority=True)]
+
+    def __init__(self, index: int):
+        super().__init__()
+        self.index = index
+        self.ep = (config.app_config().get("local_endpoints") or [{}])[index]
+        self.tested: str | None = None     # the id whose test failed: the next press saves it anyway
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog", id="prov-dlg"):
+            yield Static(Text(f"Add a model to {self.ep.get('name')}", style=f"bold {FG}"), classes="dlg-title")
+            yield Static(Text("The exact id the provider uses, e.g. deepseek-v4.1-flash-1214-uncensored:free. "
+                              "It shows in the model picker (Ctrl+O) next to the others.", style=DIM))
+            yield Input(placeholder="Model id", id="am-id")
+            yield Static("", id="prov-status")
+            with Horizontal(classes="btnrow"):
+                yield Button("Test and add", id="am-save", classes="setbtn")
+                yield Button("Cancel", id="am-cancel", classes="setbtn")
+
+    def on_mount(self) -> None:
+        self.query_one("#am-id", Input).focus()
+
+    def _say(self, msg: str, bad: bool = True) -> None:
+        self.query_one("#prov-status", Static).update(Text(msg, style=RED if bad else DIM))
+
+    @on(Button.Pressed, "#am-cancel")
+    def _cancel(self) -> None:
+        self.dismiss(False)
+
+    @on(Input.Changed, "#am-id")
+    def _edited(self) -> None:
+        if self.tested is not None:
+            self.tested = None
+            self.query_one("#am-save", Button).label = "Test and add"
+
+    def _add(self, mid: str) -> None:
+        eps = config.app_config().get("local_endpoints") or []
+        e = eps[self.index]
+        e["extra_models"] = [m for m in e.get("extra_models") or [] if m != mid] + [mid]
+        config.set_app("local_endpoints", eps)
+        self.app.notify(f"{mid} added to {e.get('name')}. Pick it with Ctrl+O.", timeout=5)
+        self.dismiss(True)
+
+    @on(Button.Pressed, "#am-save")
+    @on(Input.Submitted, "#am-id")
+    def _save(self) -> None:
+        from . import local_model
+        mid = self.query_one("#am-id", Input).value.strip()
+        if not mid or any(c.isspace() for c in mid):
+            return self._say("Type the model id, without spaces.")
+        if mid == self.tested:
+            return self._add(mid)
+
+        async def go():
+            self._say(f"Sending a test message to {mid}…", bad=False)
+            err = await asyncio.to_thread(local_model.check_provider, self.ep.get("base_url") or "",
+                                          local_model.endpoint_token(self.ep), mid)
+            if not err:
+                return self._add(mid)
+            self.tested = mid
+            self.query_one("#am-save", Button).label = "Save anyway"
+            self._say(f"The test failed. {err}  Save anyway if you still want it in the picker.")
+        self.run_worker(go(), exclusive=True, group="add-model")
 
 
 class ProviderScreen(ModalScreen):
