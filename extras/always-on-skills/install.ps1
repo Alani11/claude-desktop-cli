@@ -10,8 +10,10 @@ $md = Join-Path $dir 'CLAUDE.md'
 $text = if (Test-Path $md) { Get-Content $md -Raw } else { '' }
 if ($text -notmatch '(?m)^@ALWAYS-ON\.md\s*$') {
     if (Test-Path $md) { Copy-Item $md "$md.bak" -Force }
-    $sep = if ($text -and -not $text.EndsWith("`n")) { "`n" } else { '' }
-    [IO.File]::WriteAllText($md, "$text$sep@ALWAYS-ON.md`n")
+    # Append one line; never rewrite the file, so its encoding is left alone.
+    $bytes = if (Test-Path $md) { [IO.File]::ReadAllBytes($md) } else { @() }
+    $sep = if ($bytes.Length -and $bytes[-1] -ne 10) { "`n" } else { '' }
+    [IO.File]::AppendAllText($md, "$sep@ALWAYS-ON.md`n", (New-Object Text.UTF8Encoding $false))
     Write-Host "Added @ALWAYS-ON.md to $md"
 } else { Write-Host "$md already imports ALWAYS-ON.md" }
 

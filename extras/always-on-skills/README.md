@@ -20,4 +20,6 @@ Edit `ALWAYS-ON.md` in your config dir. To turn it off, delete the `@ALWAYS-ON.m
 
 ## Cost
 
-Each session loads every skill on the list before its first reply. The five skills add up to about 107 KB, so even a short chat costs more. Drop the ones you don't need.
+Each session loads every skill on the list before its first reply. The five skills add up to about 107 KB. In one test with this setup and the ECC plugin installed, a one-line "say hi" prompt took 10 turns and cost $0.78. Drop the skills you don't need.
+
+For lightpanda, replace `<your-distro>` in `ALWAYS-ON.md` with your WSL distro name (see `wsl -l`).
